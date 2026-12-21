@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {students} from '../worker/roster.mjs';
+import {students} from './fixture-roster.mjs';
 import {makeCardPdf} from '../web/pdf.mjs';
 const dir=mkdtempSync(join(tmpdir(),'yafour-pdf-'));
 try{
@@ -21,7 +21,7 @@ print(json.dumps(result))`],{encoding:'utf8'}));
   const info=execFileSync('pdfinfo',[file],{encoding:'utf8'});
   assert.match(info,new RegExp('Pages:\\s+'+pages+'\\b'));
   const txt=execFileSync('pdftotext',[file,'-'],{encoding:'utf8'});
-  for(const {student} of list)assert.ok(txt.includes(student.token));
+  for(const {student} of list)assert.ok(txt.includes('Kartu #'+student.id));
   execFileSync('pdftoppm',['-r','200','-png',file,join(dir,name)]);
  }
  // Decode QR from the actual rendered PDF, using ZBar, independent of generation.

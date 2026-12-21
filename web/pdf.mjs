@@ -26,7 +26,7 @@ export function makeCardPdf(cards){
    if(line)lines.push(line);
    lines.slice(0,2).forEach((l,n)=>content+=pdfText(x+111,y+98-n*14,11,l,'F2'));
    content+=pdfText(x+111,y+65,10,'Kelas '+student.kelas);
-   content+=pdfText(x+111,y+48,9,student.token);
+   content+=pdfText(x+111,y+48,9,'Kartu #'+student.id);
    content+=pdfText(x+111,y+21,8,'KARTU DEMO','F2','0.35 0.42 0.38');
   }
   content+=pdfText(45,38,8,'Data fiktif - bukan kartu resmi sekolah.');

@@ -1,104 +1,166 @@
-import accounts from "./demo-accounts.json" with {type:"json"};
 import {validEndpoint,vapidPublic,notifyStudent,testPush} from './push.mjs';
-import {students} from './roster.mjs';
-const clock=()=>{const f=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});const p=Object.fromEntries(f.formatToParts(new Date()).map(x=>[x.type,x.value]));return {day:p.year+'-'+p.month+'-'+p.day,time:p.hour+':'+p.minute+':'+p.second}};
+const clock=()=>{const f=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit',hour:'numeric',minute:'2-digit',second:'2-digit',hourCycle:'h23',weekday:'short'});const p=Object.fromEntries(f.formatToParts(new Date()).map(x=>[x.type,x.value]));return {day:p.year+'-'+p.month+'-'+p.day,time:p.hour.padStart(2,'0')+':'+p.minute+':'+p.second,weekday:['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].indexOf(p.weekday)}};
 const json=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
-async function roleState(db,a){
- const day=clock().day;
- const child=Number.isInteger(a.studentId);
- const recent=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-30*86400000));
- const query=child?db.prepare('SELECT student_id AS id, day AS date,time,status FROM attendance WHERE student_id=? AND day>=? ORDER BY day,time').bind(a.studentId,recent):db.prepare('SELECT student_id AS id, day AS date,time,status FROM attendance WHERE day=? ORDER BY time').bind(day);
- const {results:records}=await query.all();
- let approvals=[];
- if(a.role==='admin'){
- const {results:decisions}=await db.prepare('SELECT request_id, decision FROM approval_decisions').all();
- approvals=[{id:1,name:'Orang tua Raka (demo)',role:'Orang tua',status:'Menunggu'},{id:2,name:'Petugas piket (demo)',role:'Guru',status:'Menunggu'}].map(x=>({...x,status:decisions.find(y=>y.request_id===x.id)?.decision||x.status}));
- }
- const notices=a.role==='parent'?records.map(r=>({id:r.id,date:r.date,time:r.time,message:students[r.id-1].name+' tercatat tiba di sekolah pukul '+r.time+' WIB (simulasi).'})):[];
- return {records,approvals,notices,day,account:authInfo(a)};
-}
+const err=(error,status=400)=>json({error},status);
 const encoder=new TextEncoder();
 const hex=bytes=>Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
+const random=(n=24)=>hex(crypto.getRandomValues(new Uint8Array(n)));
 const digest=async value=>hex(await crypto.subtle.digest('SHA-256',encoder.encode(value)));
 const sessionCookie=(value,age)=>'yf_session='+value+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age='+age;
-const extractToken=req=>{const m=(req.headers.get('cookie')||'').match(/(?:^|;\s*)yf_session=([a-f0-9]{64})(?:;|$)/);return m?.[1]||null};
-const authInfo=a=>({id:a.id,role:a.role,studentId:a.studentId});
-async function approved(db,a){if(!a.approvalId)return true;const r=await db.prepare('SELECT decision FROM approval_decisions WHERE request_id=?').bind(a.approvalId).first();return r?.decision==='Disetujui'}
-async function getSession(req,db,owner){const token=extractToken(req);if(!token)return null;const row=await db.prepare('SELECT account_id FROM demo_sessions WHERE token_hash=? AND owner_id=? AND expires_at>?').bind(await digest(token),owner,Date.now()).first();const a=accounts.find(x=>x.id===row?.account_id);return a&&await approved(db,a)?a:null}
-async function login(req,db,owner,body){
- const ms=Date.now(),windowStart=Math.floor(ms/60000)*60000;
+const extractToken=req=>(req.headers.get('cookie')||'').match(/(?:^|;\s*)yf_session=([a-f0-9]{64})(?:;|$)/)?.[1]||null;
+const authInfo=a=>({id:a.id,role:a.role,studentId:a.student_id,mustChange:!!a.must_change});
+const all=async(q)=>(await q.all()).results;
+const getAccount=(db,id)=>db.prepare('SELECT * FROM accounts WHERE id=?').bind(id).first();
+const validPassword=p=>typeof p==='string'&&p.length>=12&&p.length<=72;
+async function passwordHash(p,salt){const key=await crypto.subtle.importKey('raw',encoder.encode(p),'PBKDF2',false,['deriveBits']);return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:encoder.encode(salt),iterations:600000},key,256))}
+function equal(a,b){let d=a.length^b.length;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^(b.charCodeAt(i)||0);return d===0}
+async function session(req,db,owner){const t=extractToken(req);if(!t)return null;return db.prepare("SELECT a.* FROM demo_sessions s JOIN accounts a ON a.id=s.account_id LEFT JOIN students st ON st.id=a.student_id WHERE s.token_hash=? AND s.owner_id=? AND s.expires_at>? AND a.status='active' AND (a.student_id IS NULL OR st.active=1)").bind(await digest(t),owner,Date.now()).first()}
+async function login(req,env,owner,body){
+ const db=env.DB,ms=Date.now(),windowStart=Math.floor(ms/60000)*60000;
  await db.prepare('INSERT INTO demo_login_attempts(owner_id,window_start,attempts) VALUES (?,?,1) ON CONFLICT(owner_id) DO UPDATE SET attempts=CASE WHEN window_start=excluded.window_start THEN attempts+1 ELSE 1 END,window_start=excluded.window_start').bind(owner,windowStart).run();
- const count=await db.prepare('SELECT attempts FROM demo_login_attempts WHERE owner_id=?').bind(owner).first();if(count.attempts>10)return json({error:'Terlalu banyak percobaan. Tunggu satu menit.'},429);
- const a=accounts.find(x=>x.id===body.id);const candidate=a||accounts[0];
- if(typeof body.password!=='string'||body.password.length>72)return json({error:'ID atau password salah.'},401);
- const key=await crypto.subtle.importKey('raw',encoder.encode(body.password),'PBKDF2',false,['deriveBits']);
- const calculated=hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:encoder.encode(candidate.salt),iterations:100000},key,256));
- let mismatch=0;for(let i=0;i<64;i++)mismatch|=calculated.charCodeAt(i)^candidate.hash.charCodeAt(i);
- if(!a||mismatch)return json({error:'ID atau password salah.'},401);
- if(!await approved(db,a))return json({error:'Akun menunggu persetujuan admin atau ditolak.'},403);
- const token=hex(crypto.getRandomValues(new Uint8Array(32)));const old=extractToken(req);
+ if((await db.prepare('SELECT attempts FROM demo_login_attempts WHERE owner_id=?').bind(owner).first()).attempts>10)return err('Terlalu banyak percobaan. Tunggu satu menit.',429);
+ if(typeof body.id!=='string'||typeof body.password!=='string'||body.password.length>72)return err('ID atau password salah.',401);
+ let a=await getAccount(db,body.id);
+ // Bootstrap is only possible from the private deployment, with a configured unique secret.
+ if(!a&&body.id==='admin-demo'&&validPassword(env.YAF_BOOTSTRAP_PASSWORD)&&equal(body.password,env.YAF_BOOTSTRAP_PASSWORD)){
+  const salt=random(),hash=await passwordHash(body.password,salt);
+  await db.prepare("INSERT INTO accounts(id,role,student_id,salt,password_hash,status,must_change,created_at) SELECT 'admin-demo','admin',NULL,?,?,'active',1,? WHERE NOT EXISTS(SELECT 1 FROM accounts WHERE role='admin') ON CONFLICT(id) DO NOTHING").bind(salt,hash,ms).run();
+  a=await getAccount(db,body.id);
+ }
+ const hash=await passwordHash(body.password,a?.salt||'000000000000000000000000000000000000000000000000');
+ if(!a||!equal(hash,a.password_hash))return err('ID atau password salah.',401);
+ if(a.status!=='active')return err('Akun belum disetujui atau dinonaktifkan.',403);
+ if(a.student_id&&!await db.prepare('SELECT id FROM students WHERE id=? AND active=1').bind(a.student_id).first())return err('Profil siswa tidak aktif.',403);
+ const token=random(32),old=extractToken(req);
  if(old)await db.prepare('DELETE FROM demo_sessions WHERE owner_id=? AND token_hash=?').bind(owner,await digest(old)).run();
  await db.prepare('DELETE FROM demo_sessions WHERE expires_at<=?').bind(ms).run();
- await db.prepare('INSERT INTO demo_sessions(token_hash,owner_id,account_id,expires_at) VALUES (?,?,?,?)').bind(await digest(token),owner,a.id,ms+8*60*60*1000).run();
+ await db.prepare('INSERT INTO demo_sessions(token_hash,owner_id,account_id,expires_at) VALUES (?,?,?,?)').bind(await digest(token),owner,a.id,ms+8*3600000).run();
  return Response.json({account:authInfo(a)},{headers:{'Cache-Control':'no-store','Set-Cookie':sessionCookie(token,28800)}})
 }
+async function roleState(db,a){
+ const {day}=clock();
+ if(a.must_change)return {account:authInfo(a),day,records:[],students:[],approvals:[],notices:[],schedule:[]};
+ const child=Number.isInteger(a.student_id);
+ const recent=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-30*86400000));
+ const records=await all(child?db.prepare('SELECT student_id AS id, day AS date,time,status FROM attendance WHERE student_id=? AND day>=? ORDER BY day,time').bind(a.student_id,recent):db.prepare('SELECT student_id AS id, day AS date,time,status FROM attendance WHERE day=? ORDER BY time').bind(day));
+ const students=await all(child?db.prepare('SELECT id,name,kelas,active FROM students WHERE id=?').bind(a.student_id):db.prepare('SELECT id,name,kelas,active FROM students WHERE active=1 ORDER BY id'));
+ const notices=a.role==='parent'?records.map(r=>({id:r.id,date:r.date,time:r.time,message:students[0].name+' tercatat tiba pukul '+r.time+' WIB (demo).'})):[];
+ const approvals=a.role==='admin'?await all(db.prepare("SELECT a.id,a.role,a.student_id AS studentId,a.status,s.name AS studentName FROM accounts a LEFT JOIN students s ON s.id=a.student_id WHERE a.role!='admin' ORDER BY a.id")):[];
+ const schedule=a.role==='admin'?await all(db.prepare('SELECT weekday,enabled,cutoff FROM schedule ORDER BY weekday')):[];
+ const inactive=a.role==='admin'?await all(db.prepare('SELECT id,name,kelas,active FROM students WHERE active=0 ORDER BY id')):[];
+ return {records,students,approvals,notices,day,account:authInfo(a),schedule,inactive}
+}
+const cleanName=v=>typeof v==='string'&&v.trim().length>=2&&v.trim().length<=80&&!/[\x00-\x1f]/.test(v);
+const cleanClass=v=>typeof v==='string'&&/^(X|XI|XII)-[1-9][0-9]?$/.test(v);
+const validId=v=>typeof v==='string'&&/^[a-z0-9_-]{3,40}$/.test(v);
 export async function api(request,env,ctx){
- const url=new URL(request.url);
- const owner=request.headers.get('oai-authenticated-user-id');
- if(!owner)return json({error:'Akses privat diperlukan.'},401);
- if(!env.DB)return json({error:'Database belum tersedia.'},503);
- if(request.method==='GET'&&url.pathname==='/api/state'){const a=await getSession(request,env.DB,owner);return a?json(await roleState(env.DB,a)):json({error:'Masuk menggunakan akun demo dahulu.'},401)}
- if(request.method==='GET'&&url.pathname==='/api/push-key'){
-  const a=await getSession(request,env.DB,owner);if(a?.role!=='parent')return json({error:'Akses orang tua diperlukan.'},403);
-  if(!env.YAF_VAPID_JWK)return json({error:'Notifikasi belum dikonfigurasi.'},503);
-  return json({key:vapidPublic(JSON.parse(env.YAF_VAPID_JWK))});
+ const url=new URL(request.url),owner=request.headers.get('oai-authenticated-user-id'),db=env.DB;
+ if(!owner)return err('Akses privat diperlukan.',401);if(!db)return err('Database belum tersedia.',503);
+ const a=await session(request,db,owner);
+ if(request.method==='GET'){
+  if(!a)return err('Masuk dahulu.',401);
+  if(url.pathname==='/api/state')return json(await roleState(db,a));
+  if(a.must_change)return err('Ganti password terlebih dahulu.',403);
+  if(url.pathname==='/api/cards'){
+   if(!['admin','student'].includes(a.role))return err('Akses kartu ditolak.',403);
+   const cards=await all(a.role==='student'?db.prepare('SELECT id,name,kelas,token FROM students WHERE id=? AND active=1').bind(a.student_id):db.prepare('SELECT id,name,kelas,token FROM students WHERE active=1 ORDER BY id'));
+   return json({cards});
+  }
+  if(url.pathname==='/api/push-key'){
+   if(a.role!=='parent')return err('Akses orang tua diperlukan.',403);
+   if(!env.YAF_VAPID_JWK)return err('Notifikasi belum dikonfigurasi.',503);
+   return json({key:vapidPublic(JSON.parse(env.YAF_VAPID_JWK))});
+  }
+  return err('Endpoint tidak ditemukan.',404)
  }
- if(request.method!=='POST')return json({error:'Endpoint tidak ditemukan.'},404);
- if(request.headers.get('origin')!==url.origin||!request.headers.get('content-type')?.startsWith('application/json'))return json({error:'Permintaan tidak diizinkan.'},403);
- const contents=await request.text();if(contents.length>1024)return json({error:'Permintaan terlalu besar.'},413);
- let body;try{body=JSON.parse(contents)}catch{return json({error:'Data tidak valid.'},400)}
- if(!body||typeof body!=='object'||Array.isArray(body))return json({error:'Data tidak valid.'},400);
- if(url.pathname==='/api/login')return login(request,env.DB,owner,body);
- const account=await getSession(request,env.DB,owner);
- if(url.pathname==='/api/logout'){const token=extractToken(request);if(token)await env.DB.prepare('DELETE FROM demo_sessions WHERE token_hash=? AND owner_id=?').bind(await digest(token),owner).run();return Response.json({ok:true},{headers:{'Set-Cookie':sessionCookie('',0),'Cache-Control':'no-store'}})}
- if(!account)return json({error:'Masuk dahulu.'},401);
- if(url.pathname.startsWith('/api/push/')){
-  if(account.role!=='parent')return json({error:'Akses orang tua diperlukan.'},403);
-  if(!validEndpoint(body.endpoint))return json({error:'Layanan push browser tidak didukung.'},400);
-  if(url.pathname==='/api/push/remove'){
-   await env.DB.prepare('DELETE FROM push_subscriptions WHERE owner_id=? AND account_id=? AND endpoint=?').bind(owner,account.id,body.endpoint).run();
+ if(request.method!=='POST')return err('Endpoint tidak ditemukan.',404);
+ if(request.headers.get('origin')!==url.origin||!request.headers.get('content-type')?.startsWith('application/json'))return err('Permintaan tidak diizinkan.',403);
+ const contents=await request.text();if(contents.length>4096)return err('Permintaan terlalu besar.',413);
+ let body;try{body=JSON.parse(contents)}catch{return err('Data tidak valid.')};if(!body||typeof body!=='object'||Array.isArray(body))return err('Data tidak valid.');
+ if(url.pathname==='/api/login')return login(request,env,owner,body);
+ if(url.pathname==='/api/logout'){const t=extractToken(request);if(t)await db.prepare('DELETE FROM demo_sessions WHERE owner_id=? AND token_hash=?').bind(owner,await digest(t)).run();return Response.json({ok:true},{headers:{'Set-Cookie':sessionCookie('',0),'Cache-Control':'no-store'}})}
+ if(!a)return err('Masuk dahulu.',401);
+ if(url.pathname==='/api/password'){
+  if(!validPassword(body.password)||typeof body.current!=='string'||body.current.length>72||body.password===body.current)return err('Password baru minimal 12 karakter dan harus berbeda.');
+  if(!equal(await passwordHash(body.current,a.salt),a.password_hash))return err('Password lama salah.',403);
+  const salt=random(),hash=await passwordHash(body.password,salt),t=extractToken(request);
+  const updated=await db.prepare('UPDATE accounts SET salt=?,password_hash=?,must_change=0 WHERE id=? AND password_hash=?').bind(salt,hash,a.id,a.password_hash).run();
+  if(!updated.meta.changes)return err('Password sudah berubah.',409);
+  await db.prepare('DELETE FROM demo_sessions WHERE account_id=? AND token_hash!=?').bind(a.id,await digest(t)).run();
+  return json({ok:true})
+ }
+ if(a.must_change)return err('Ganti password terlebih dahulu.',403);
+ if(url.pathname.startsWith('/api/admin/')){
+  if(a.role!=='admin')return err('Akses admin diperlukan.',403);
+  if(url.pathname==='/api/admin/student'){
+   if(!cleanName(body.name)||!cleanClass(body.kelas))return err('Nama dan kelas tidak valid.');
+   if(body.id===undefined){await db.prepare('INSERT INTO students(name,kelas) VALUES (?,?)').bind(body.name.trim(),body.kelas).run()}
+   else if(Number.isInteger(body.id)){const r=await db.prepare('UPDATE students SET name=?,kelas=? WHERE id=?').bind(body.name.trim(),body.kelas,body.id).run();if(!r.meta.changes)return err('Siswa tidak ditemukan.',404)}
+   else return err('ID tidak valid.');
    return json({ok:true})
   }
-  if(!env.YAF_VAPID_JWK)return json({error:'Notifikasi belum dikonfigurasi.'},503);
-  if(url.pathname==='/api/push/register'){
-   const existing=await env.DB.prepare('SELECT owner_id FROM push_subscriptions WHERE endpoint=?').bind(body.endpoint).first();
-   if(existing&&existing.owner_id!==owner)return json({error:'Perangkat telah terdaftar.'},409);
-   await env.DB.prepare('DELETE FROM push_subscriptions WHERE owner_id=? AND account_id=? AND created_at<?').bind(owner,account.id,Date.now()-90*86400000).run();
-   const count=await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE owner_id=? AND account_id=?').bind(owner,account.id).first();
-   if(!existing&&count.n>=5)return json({error:'Maksimal 5 perangkat.'},409);
-   await env.DB.prepare('INSERT INTO push_subscriptions(endpoint,owner_id,account_id,student_id,created_at) VALUES (?,?,?,?,?) ON CONFLICT(endpoint) DO NOTHING').bind(body.endpoint,owner,account.id,account.studentId,Date.now()).run();
+  if(url.pathname==='/api/admin/card'){
+   if(!Number.isInteger(body.id)||!['rotate','disable','enable'].includes(body.action))return err('Aksi tidak valid.');
+   const active=body.action==='disable'?0:1;
+   const sql=body.action==='rotate'?"UPDATE students SET token='YF-'||lower(hex(randomblob(24))) WHERE id=? AND active=1":"UPDATE students SET active=?,token='YF-'||lower(hex(randomblob(24))) WHERE id=?";
+   const r=await (body.action==='rotate'?db.prepare(sql).bind(body.id):db.prepare(sql).bind(active,body.id)).run();if(!r.meta.changes)return err('Siswa tidak ditemukan.',404);
+   if(body.action==='disable'){await db.prepare('DELETE FROM demo_sessions WHERE account_id IN (SELECT id FROM accounts WHERE student_id=?)').bind(body.id).run();await db.prepare('DELETE FROM push_subscriptions WHERE student_id=?').bind(body.id).run();}
    return json({ok:true})
   }
-  if(url.pathname==='/api/push/test'){
-   const result=await testPush(env.DB,owner,account.id,body.endpoint,JSON.parse(env.YAF_VAPID_JWK));
-   return json({result},result==='rate_limited'?429:200)
+  if(url.pathname==='/api/admin/account'){
+   if(!validId(body.id)||!['guru','student','parent'].includes(body.role))return err('ID atau peran tidak valid.');
+   const child=body.role==='guru'?null:body.studentId;
+   if(body.role!=='guru'&&(!Number.isInteger(child)||!await db.prepare('SELECT id FROM students WHERE id=? AND active=1').bind(child).first()))return err('Pilih siswa aktif.');
+   if(await getAccount(db,body.id))return err('ID akun sudah ada.',409);
+   const password=random(12),salt=random(),hash=await passwordHash(password,salt);
+   const result=await db.prepare("INSERT INTO accounts(id,role,student_id,salt,password_hash,status,must_change,created_at) VALUES (?,?,?,?,?,'pending',1,?) ON CONFLICT(id) DO NOTHING").bind(body.id,body.role,child,salt,hash,Date.now()).run();
+   if(!result.meta.changes)return err('ID akun sudah ada.',409);
+   return json({temporaryPassword:password},201)
+  }
+  if(url.pathname==='/api/admin/review'){
+   if(!validId(body.id)||!['active','revoked'].includes(body.status))return err('Keputusan tidak valid.');
+   const r=await db.prepare("UPDATE accounts SET status=? WHERE id=? AND role!='admin'").bind(body.status,body.id).run();if(!r.meta.changes)return err('Akun tidak ditemukan.',404);
+   if(body.status==='revoked'){await db.prepare('DELETE FROM demo_sessions WHERE account_id=?').bind(body.id).run();await db.prepare('DELETE FROM push_subscriptions WHERE account_id=?').bind(body.id).run()}
+   return json({ok:true})
+  }
+  if(url.pathname==='/api/admin/reset'){
+   const target=validId(body.id)&&await getAccount(db,body.id);if(!target||target.role==='admin')return err('Akun tidak ditemukan.',404);
+   const password=random(12),salt=random(),hash=await passwordHash(password,salt);
+   await db.prepare('UPDATE accounts SET salt=?,password_hash=?,must_change=1 WHERE id=?').bind(salt,hash,target.id).run();
+   await db.prepare('DELETE FROM demo_sessions WHERE account_id=?').bind(target.id).run();await db.prepare('DELETE FROM push_subscriptions WHERE account_id=?').bind(target.id).run();
+   return json({temporaryPassword:password})
+  }
+  if(url.pathname==='/api/admin/schedule'){
+   if(!Number.isInteger(body.weekday)||body.weekday<0||body.weekday>6||typeof body.enabled!=='boolean'||typeof body.cutoff!=='string'||!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(body.cutoff))return err('Jadwal tidak valid.');
+   await db.prepare('UPDATE schedule SET enabled=?,cutoff=? WHERE weekday=?').bind(body.enabled?1:0,body.cutoff,body.weekday).run();return json({ok:true})
   }
  }
  if(url.pathname==='/api/scan'){
-  if(!['admin','guru'].includes(account.role))return json({error:'Akses scanner hanya untuk petugas.'},403);
-  const matched=typeof body.token==='string'&&students.find(s=>s.token===body.token.trim().toUpperCase());if(!matched)return json({error:'Token demo tidak ditemukan.'},400);
-  const id=matched.id,{day,time}=clock(),status=time>='07:00:00'?'Terlambat':'Hadir';
-  const insert=await env.DB.prepare('INSERT INTO attendance (student_id,day,time,status) VALUES (?,?,?,?) ON CONFLICT(student_id,day) DO NOTHING').bind(id,day,time,status).run();
-  if(!insert.meta.changes)return json({error:'Siswa sudah tercatat hari ini. Tidak ada notifikasi ganda.'},409);
-  if(env.YAF_VAPID_JWK&&ctx?.waitUntil)ctx.waitUntil(notifyStudent(env.DB,id,JSON.parse(env.YAF_VAPID_JWK)).catch(()=>{}));
-  return json({record:{id,date:day,time,status},state:await roleState(env.DB,account)},201);
+  if(!['admin','guru'].includes(a.role))return err('Akses scanner hanya petugas.',403);
+  const token=typeof body.token==='string'?body.token.trim():'';
+  if(!/^YF-[0-9a-f]{48}$/.test(token))return err('Token tidak valid.');
+  const matched=await db.prepare('SELECT id,name,kelas FROM students WHERE token=? AND active=1').bind(token).first();if(!matched)return err('Kartu tidak aktif atau tidak ditemukan.');
+  const {day,time,weekday}=clock(),schedule=await db.prepare('SELECT enabled,cutoff FROM schedule WHERE weekday=?').bind(weekday).first();
+  if(!schedule?.enabled)return err('Hari ini bukan hari sekolah sesuai jadwal.',409);
+  const status=time>=schedule.cutoff+':00'?'Terlambat':'Hadir';
+  const insert=await db.prepare('INSERT INTO attendance(student_id,day,time,status) SELECT id,?,?,? FROM students WHERE id=? AND token=? AND active=1 ON CONFLICT(student_id,day) DO NOTHING').bind(day,time,status,matched.id,token).run();
+  if(!insert.meta.changes)return err('Sudah tercatat atau kartu tidak aktif.',409);
+  if(env.YAF_VAPID_JWK&&ctx?.waitUntil)ctx.waitUntil(notifyStudent(db,matched.id,JSON.parse(env.YAF_VAPID_JWK)).catch(()=>{}));
+  return json({record:{id:matched.id,date:day,time,status},state:await roleState(db,a)},201)
  }
- if(url.pathname==='/api/review'){
-  if(account.role!=='admin')return json({error:'Akses admin diperlukan.'},403);
-  if(![1,2].includes(body.id)||!['Disetujui','Ditolak'].includes(body.decision))return json({error:'Keputusan tidak valid.'},400);
-  const result=await env.DB.prepare('INSERT INTO approval_decisions(request_id,decision) VALUES (?,?) ON CONFLICT(request_id) DO NOTHING').bind(body.id,body.decision).run();
-  if(!result.meta.changes)return json({error:'Permintaan sudah ditinjau.'},409);
-  return json({state:await roleState(env.DB,account)});
+ if(url.pathname.startsWith('/api/push/')){
+  if(a.role!=='parent')return err('Akses orang tua diperlukan.',403);if(!validEndpoint(body.endpoint))return err('Layanan push browser tidak didukung.');
+  if(url.pathname==='/api/push/remove'){await db.prepare('DELETE FROM push_subscriptions WHERE owner_id=? AND account_id=? AND endpoint=?').bind(owner,a.id,body.endpoint).run();return json({ok:true})}
+  if(!env.YAF_VAPID_JWK)return err('Notifikasi belum dikonfigurasi.',503);
+  if(url.pathname==='/api/push/register'){
+   const existing=await db.prepare('SELECT owner_id,account_id FROM push_subscriptions WHERE endpoint=?').bind(body.endpoint).first();
+   if(existing&&(existing.owner_id!==owner||existing.account_id!==a.id))return err('Perangkat telah terdaftar pada akun lain.',409);
+   const count=await db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE owner_id=? AND account_id=?').bind(owner,a.id).first();if(!existing&&count.n>=5)return err('Maksimal 5 perangkat.',409);
+   const r=await db.prepare('INSERT INTO push_subscriptions(endpoint,owner_id,account_id,student_id,created_at) VALUES (?,?,?,?,?) ON CONFLICT(endpoint) DO NOTHING').bind(body.endpoint,owner,a.id,a.student_id,Date.now()).run();
+   if(!existing&&!r.meta.changes)return err('Perangkat telah terdaftar.',409);
+   return json({ok:true})
+  }
+  if(url.pathname==='/api/push/test'){const result=await testPush(db,owner,a.id,body.endpoint,JSON.parse(env.YAF_VAPID_JWK));return json({result},result==='rate_limited'?429:200)}
  }
- return json({error:'Endpoint tidak ditemukan.'},404);
+ return err('Endpoint tidak ditemukan.',404)
 }

@@ -20,7 +20,7 @@ async function sendTo(db,row,jwk){
  return result
 }
 export async function notifyStudent(db,studentId,jwk){
- const {results}=await db.prepare("SELECT endpoint FROM push_subscriptions WHERE student_id=? LIMIT 20").bind(studentId).all();
+ const {results}=await db.prepare("SELECT p.endpoint FROM push_subscriptions p JOIN accounts a ON a.id=p.account_id JOIN students s ON s.id=p.student_id WHERE p.student_id=? AND a.status='active' AND a.role='parent' AND a.student_id=p.student_id AND s.active=1 LIMIT 20").bind(studentId).all();
  await Promise.allSettled(results.map(row=>sendTo(db,row,jwk)))
 }
 export async function testPush(db,owner,account,endpoint,jwk){

@@ -1,79 +1,84 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {readFileSync,readdirSync} from 'node:fs';
 import {api} from '../worker/api.mjs';
-const dir=mkdtempSync(join(tmpdir(),'yafour-test-'));const file=join(dir,'attendance.sqlite');let sqlite=new DatabaseSync(file);
-for(const migration of ['0000_attendance','0001_demo_login','0002_push','0003_expand_roster'])sqlite.exec(readFileSync('drizzle/'+migration+'.sql','utf8'));
-const env={DB:{prepare(sql){let values=[];const q={bind(...v){values=v;return q},async all(){return {results:sqlite.prepare(sql).all(...values)}},async first(){return sqlite.prepare(sql).get(...values)||null},async run(){return {meta:sqlite.prepare(sql).run(...values)}}};return q}}};
-function req(path,body,cookie='',auth='test-owner',origin='https://demo.example'){return new Request('https://demo.example'+path,{method:body===undefined?'GET':'POST',headers:{...(auth?{'oai-authenticated-user-id':auth}:{}),...(cookie?{cookie}:{}),...(body!==undefined?{origin,'content-type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)})}
-const call=(...args)=>api(req(...args),env);
-const login=async(id)=>{const r=await call('/api/login',{id,password:'YafourDemo2026!'});assert.equal(r.status,200);return r.headers.get('Set-Cookie').split(';')[0]};
-try{
-assert.equal((await call('/api/state',undefined,'','')).status,401);
-assert.equal((await call('/api/state')).status,401);
-assert.equal((await call('/api/login',{id:'admin-demo',password:'wrong'})).status,401);
-assert.equal((await call('/api/login',{id:'guru-demo',password:'YafourDemo2026!'})).status,403);
-const admin=await login('admin-demo');
-assert.equal((await call('/api/state',undefined,admin,'other-owner')).status,401);
-assert.equal((await call('/api/scan',{token:'YF-DEMO-02'},admin,'test-owner','https://other.example')).status,403);
-assert.equal((await call('/api/scan',{token:'invalid'},admin)).status,400);
-const results=await Promise.all([call('/api/scan',{token:'YF-DEMO-02'},admin),call('/api/scan',{token:'YF-DEMO-02'},admin)]);
-assert.deepEqual(results.map(r=>r.status).sort(),[201,409]);
-assert.equal((await call('/api/scan',{token:'YF-DEMO-03'},admin)).status,201);
-assert.equal((await call('/api/review',{id:1,decision:'Disetujui'},admin)).status,200);
-assert.equal((await call('/api/review',{id:2,decision:'Disetujui'},admin)).status,200);
-assert.equal((await call('/api/review',{id:1,decision:'Ditolak'},admin)).status,409);
-const teacher=await login('guru-demo'),student=await login('0000000002'),parent=await login('ortu-demo');
-assert.equal((await call('/api/review',{id:1,decision:'Disetujui'},teacher)).status,403);
-assert.equal((await call('/api/scan',{token:'YF-DEMO-04'},student)).status,403);
-assert.equal((await call('/api/scan',{token:'YF-DEMO-04'},parent)).status,403);
-sqlite.close();sqlite=new DatabaseSync(file);
-const ownerState=await (await call('/api/state',undefined,admin)).json();
-const childState=await (await call('/api/state',undefined,student)).json();
-const parentState=await (await call('/api/state',undefined,parent)).json();
-assert.equal(ownerState.records.length,2);assert.equal(ownerState.approvals[0].status,'Disetujui');
-assert.deepEqual(childState.records.map(r=>r.id),[2]);assert.equal(childState.notices.length,0);assert.equal(childState.approvals.length,0);
-assert.deepEqual(parentState.records.map(r=>r.id),[2]);assert.equal(parentState.notices.length,1);
-const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
-env.YAF_VAPID_JWK=JSON.stringify(await crypto.subtle.exportKey('jwk',keys.privateKey));
-assert.equal((await call('/api/push-key',undefined,student)).status,403);
-assert.equal((await call('/api/push-key',undefined,parent)).status,200);
-const endpoint='https://fcm.googleapis.com/fcm/send/demo-test';
-assert.equal((await call('/api/push/register',{endpoint},student)).status,403);
-assert.equal((await call('/api/push/register',{endpoint:'https://example.com/no'},parent)).status,400);
-assert.equal((await call('/api/push/register',{endpoint},parent)).status,200);
-assert.equal(sqlite.prepare('SELECT student_id FROM push_subscriptions').get().student_id,2);
-// A fresh scan queues a push for the linked child; a duplicate must not queue again.
-sqlite.prepare('DELETE FROM attendance WHERE student_id=2').run();
-const pending=[];let sends=0;const realFetch=globalThis.fetch;
-globalThis.fetch=async(url,opts)=>{assert.equal(url,endpoint);sends++;return new Response(null,{status:201})};
-try{
- const ctx={waitUntil(task){pending.push(task)}};
- assert.equal((await api(req('/api/scan',{token:'YF-DEMO-02'},admin),env,ctx)).status,201);
- await Promise.all(pending);assert.equal(sends,1);
- assert.equal((await api(req('/api/scan',{token:'YF-DEMO-02'},admin),env,ctx)).status,409);
- assert.equal(pending.length,1);
- assert.equal(sqlite.prepare('SELECT last_status FROM push_subscriptions').get().last_status,'accepted');
-}finally{globalThis.fetch=realFetch}
-
-assert.equal((await call('/api/push/remove',{endpoint},parent)).status,200);
-assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM push_subscriptions').get().n,0);
-assert.equal((await call('/api/logout',{},parent)).status,200);
-assert.equal((await call('/api/state',undefined,parent)).status,401);
-// Exercise all 458 student tokens through the authenticated API, not direct SQL.
-const start=performance.now();
-for(let n=1;n<=458;n++){
- const token='YF-DEMO-'+String(n).padStart(2,'0');
- const response=await call('/api/scan',{token},admin);
- assert.equal(response.status,[2,3].includes(n)?409:201);
+const sqlite=new DatabaseSync(':memory:');
+for(const m of readdirSync('drizzle').filter(m=>m.endsWith('.sql')).sort()){
+ if(m==='0004_p0.sql')sqlite.prepare('INSERT INTO attendance VALUES (?,?,?,?)').run(2,'2020-01-01','06:00:00','Hadir');
+ sqlite.exec(readFileSync('drizzle/'+m,'utf8'))
 }
-for(let n=1;n<=458;n++)assert.equal((await call('/api/scan',{token:'YF-DEMO-'+String(n).padStart(2,'0')},teacher)).status,409);
-assert.equal((await call('/api/scan',{token:'YF-DEMO-459'},admin)).status,400);
-assert.equal((await call('/api/state',undefined,student)).status,200);
-assert.deepEqual((await (await call('/api/state',undefined,student)).json()).records.map(r=>r.id),[2]);
-assert.equal((await (await call('/api/state',undefined,admin)).json()).records.length,458);
-console.log('PASS: 458 API scans and 458 duplicate attempts, '+Math.round(performance.now()-start)+' ms (local SQLite adapter, not hosted throughput)');
-console.log('PASS: login, wrong password, pending approval, role permissions, identity-bound sessions, CSRF, duplicate scans, readback, parent isolation, authorized push registration, scan-to-push trigger (mock transport), logout');
-}finally{sqlite.close();rmSync(dir,{recursive:true,force:true})}
+assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM students').get().n,458);
+assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM attendance WHERE day='2020-01-01'").get().n,1);
+assert.equal(sqlite.prepare('SELECT COUNT(DISTINCT token) n FROM students').get().n,458);
+const env={YAF_BOOTSTRAP_PASSWORD:'Synthetic-bootstrap-test-only-29!',DB:{prepare(sql){let values=[];const q={bind(...v){values=v;return q},async all(){return {results:sqlite.prepare(sql).all(...values)}},async first(){return sqlite.prepare(sql).get(...values)||null},async run(){return {meta:sqlite.prepare(sql).run(...values)}}};return q}}};
+const request=(path,body,cookie='',owner='audit-owner',origin='https://test.example')=>new Request('https://test.example'+path,{method:body===undefined?'GET':'POST',headers:{...(owner?{'oai-authenticated-user-id':owner}:{}),...(cookie?{cookie}:{}),...(body!==undefined?{origin,'content-type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)});
+const call=(path,body,cookie,owner,origin)=>api(request(path,body,cookie,owner,origin),env);
+const login=async(id,password,owner='audit-owner')=>{const r=await call('/api/login',{id,password},'',owner);assert.equal(r.status,200);return r.headers.get('Set-Cookie').split(';')[0]};
+const status=async(path,body,cookie,want,owner,origin)=>{const r=await call(path,body,cookie,owner,origin);assert.equal(r.status,want,await r.clone().text());return r};
+const get=async(path,cookie)=>await (await status(path,undefined,cookie,200)).json();
+const change=async(cookie,current,password)=>await status('/api/password',{current,password},cookie,200);
+try{
+ await status('/api/state',undefined,'',401,'');await status('/api/login',{id:'admin-demo',password:'incorrect'},'',401);
+ const admin=await login('admin-demo',env.YAF_BOOTSTRAP_PASSWORD);
+ await status('/api/cards',undefined,admin,403);await change(admin,env.YAF_BOOTSTRAP_PASSWORD,'Synthetic-admin-changed-03!');
+ await status('/api/state',undefined,admin,401,'other-owner');
+ await status('/api/admin/schedule',{weekday:1,enabled:true,cutoff:'07:00'},admin,403,'audit-owner','https://other.example');
+ assert.ok(!(await get('/api/state',admin)).students.some(s=>'token'in s));
+ const cards=(await get('/api/cards',admin)).cards;assert.equal(cards.length,458);
+ assert.ok(cards.every(s=>/^YF-[a-f0-9]{48}$/.test(s.token)));
+ await status('/api/scan',{token:'YF-DEMO-02'},admin,400);
+ // Change schedule for each possible day to make the fixture independent of the test date.
+ for(let i=0;i<7;i++)await status('/api/admin/schedule',{weekday:i,enabled:false,cutoff:'07:00'},admin,200);
+ await status('/api/scan',{token:cards[0].token},admin,409);
+ for(let i=0;i<7;i++)await status('/api/admin/schedule',{weekday:i,enabled:true,cutoff:'00:00'},admin,200);
+ await status('/api/admin/schedule',{weekday:1,enabled:true,cutoff:'25:00'},admin,400);
+ const roleCookies={};
+ for(const [role,id,studentId] of [['student','0000000002',2],['parent','parent-test',2],['guru','teacher-test',null]]){
+  const created=await (await status('/api/admin/account',{id,role,studentId},admin,201)).json();
+  await status('/api/login',{id,password:created.temporaryPassword},'',403,'pending-'+role);
+  await status('/api/admin/review',{id,status:'active'},admin,200);
+  const c=await login(id,created.temporaryPassword);
+  await status('/api/scan',{token:cards[0].token},c,403);
+  await change(c,created.temporaryPassword,'Synthetic-'+role+'-changed-123!');
+  roleCookies[role]=c;
+ }
+ const {student,parent,guru}=roleCookies;
+ assert.deepEqual((await get('/api/cards',student)).cards.map(s=>s.id),[2]);
+ await status('/api/cards',undefined,parent,403);await status('/api/cards',undefined,guru,403);
+ await status('/api/admin/student',{name:'Synthetic',kelas:'X-1'},guru,403);
+ assert.ok(!(await get('/api/state',guru)).students.some(s=>'token'in s));
+ await status('/api/scan',{token:cards[1].token},student,403);
+ const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+env.YAF_VAPID_JWK=JSON.stringify(await crypto.subtle.exportKey('jwk',keys.privateKey));
+const endpoint='https://fcm.googleapis.com/fcm/send/synthetic-test';
+await status('/api/push/register',{endpoint},parent,200);
+await status('/api/push/register',{endpoint},student,403);
+const tasks=[];let sent=0;const oldFetch=globalThis.fetch;globalThis.fetch=async()=>{sent++;return new Response(null,{status:201})};
+let results;
+try{
+const context={waitUntil(p){tasks.push(p)}};
+results=await Promise.all([api(request('/api/scan',{token:cards[1].token},guru),env,context),api(request('/api/scan',{token:cards[1].token},guru),env,context)]);
+await Promise.all(tasks);assert.equal(sent,1);
+}finally{globalThis.fetch=oldFetch;delete env.YAF_VAPID_JWK}
+
+ assert.deepEqual(results.map(r=>r.status).sort(),[201,409]);
+ assert.equal((await results.find(r=>r.status===201).json()).record.status,'Terlambat');
+ assert.deepEqual((await get('/api/state',parent)).records.map(r=>r.id),[2]);
+ assert.deepEqual((await get('/api/state',parent)).students.map(s=>s.id),[2]);
+ await status('/api/admin/card',{id:1,action:'rotate'},admin,200);
+ await status('/api/scan',{token:cards[0].token},guru,400);
+ const rotated=(await get('/api/cards',admin)).cards.find(x=>x.id===1);assert.notEqual(rotated.token,cards[0].token);
+ await status('/api/admin/card',{id:1,action:'disable'},admin,200);await status('/api/scan',{token:rotated.token},guru,400);
+ await status('/api/admin/card',{id:1,action:'enable'},admin,200);
+ await status('/api/admin/student',{name:'Siswa Demo Tambahan',kelas:'XI-4'},admin,200);
+ const allCards=(await get('/api/cards',admin)).cards;assert.equal(allCards.length,459);
+ const added=allCards.at(-1);await status('/api/admin/student',{id:added.id,name:'Siswa Demo 459',kelas:'X-2'},admin,200);
+ for(const c of allCards)await status('/api/scan',{token:c.token},guru,c.id===2?409:201);
+ for(const c of allCards)await status('/api/scan',{token:c.token},guru,409);
+ await status('/api/admin/review',{id:'parent-test',status:'revoked'},admin,200);
+ await status('/api/state',undefined,parent,401);
+ const reset=await (await status('/api/admin/reset',{id:'teacher-test'},admin,200)).json();assert.ok(reset.temporaryPassword);
+ await status('/api/state',undefined,guru,401);
+ assert.equal((await get('/api/state',admin)).records.length,459);
+ console.log('PASS P0: migration/history, 459 DB students, unique random QR, rotation/revocation, 459 scans + duplicates, schedule, RBAC, bootstrap, unique passwords, forced change, parent isolation, session revocation, CSRF');
+}finally{sqlite.close()}

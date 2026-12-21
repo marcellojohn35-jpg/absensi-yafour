@@ -1,31 +1,30 @@
-# Absensi Yafour — demo V0.6
+# Absensi Yafour — P0 V0.8 (candidate)
 
-Prototipe absensi QR sekolah dengan 458 siswa fiktif, admin, guru, satu akun siswa dan satu akun orang tua demo. Semua identitas dan QR hanya contoh. Portal orang tua menampilkan riwayat 31 hari terakhir. Rekap harian dapat diunduh CSV dan kartu dapat dicetak per kelas.
+Private school attendance prototype. Only synthetic records are permitted until the school approves an actual pilot. P0 is a source release; the previous privately hosted V0.7 remains unchanged.
 
-## Pemeriksaan lokal
+## Changes
+- Persistent students, create/edit/deactivate/reactivate, opaque DB-generated 192-bit QR tokens and replacement. Old demo QR codes intentionally fail after migration. Existing attendance is copied and retained.
+- Accounts have independently salted password hashes, generated one-time temporary passwords, required password change, admin approval, reset and revocation. Admin checks guardian/student relationship manually before approval; this is not identity verification automation.
+- Role-scoped API roster and card endpoints; student gets own card only, parent gets linked attendance and no QR token, gate teacher sees active roster but not cards. Static browser assets no longer contain QR packs, roster, or shared passwords. The older QR files are synthetic test fixtures only.
+- Configurable weekday and late cutoff in Asia/Jakarta. Changes affect new scans, not prior attendance.
 
-Gunakan Node.js 24 atau versi yang mendukung `node:sqlite`:
-
+## Build / verify
+Node.js 24, Python 3 with Pillow and libzbar, and Poppler (pdfinfo/pdftoppm/pdftotext).
 ```sh
-node scripts/test.mjs
-node scripts/test-push.mjs
-node scripts/build.mjs
+npm install --ignore-scripts
+npm test
+node scripts/test-dynamic-qr.mjs
+npm run build
 node --check dist/server/index.js
 ```
+The build bundles the pinned qrcode-terminal QR encoder (MIT-licensed upstream QRCode component) from installed dependencies. No external QR API receives tokens. `YAF_QR_PACKAGE_DIR` is an optional override for an already-installed copy used in an offline build.
 
-QR yang sudah dihasilkan tersedia sebagai `web/qr-pack-*.json`. Untuk membuat ulang dan menguji pembacaan QR secara mandiri, gunakan Python 3, Pillow, ReportLab, dan libzbar:
+## Hosting prerequisites
+- Private ChatGPT Sites Worker, DB binding, trusted outer authentication header and existing hosting manifest (not committed).
+- Configure a unique 16+ character random `YAF_BOOTSTRAP_PASSWORD` through the hosting secret manager before deployment. Never commit the value. On initial login as `admin-demo`, the admin must change it; once the account exists the bootstrap secret is no longer accepted. Remove the bootstrap secret after successful setup.
+- Apply migration 0004 in staging first. It preserves attendance and invalidates legacy sessions, subscriptions and QR tokens. Previously printed cards must be replaced; existing demo accounts must be recreated. Back up the existing DB first.
+- The optional VAPID private key is a deployment secret; re-register devices after migration.
+- Outer private Site remains owner-only; independent parent/teacher access for production still requires hosting/auth design and school authorization. No actual school NISN or contact details should be uploaded to this demo.
 
-```sh
-python scripts/make-qr.py
-python scripts/test-qr.py
-```
-
-Hosting menggunakan Cloudflare Worker dan D1 melalui ChatGPT Sites. Repo tidak mengandung manifest identitas deployment maupun secret VAPID. Build lokal menghasilkan Worker, tetapi membutuhkan lingkungan hosting dengan binding DB dan autentikasi Sites agar bisa dijalankan. Terapkan migrasi sesuai jurnal.
-
-## Status
-
-- Tes API lokal: 458 kartu unik diproses, semua percobaan ganda ditolak; pengujian role, login, persetujuan, dan push tiruan berhasil.
-- QR: 458 kartu didekode oleh ZBar.
-- Belum teruji: kamera, latensi hosting, notifikasi push di perangkat sungguhan.
-- Sebelum produksi: persetujuan pihak sekolah, akun unik dan proses verifikasi wali, pengelolaan roster, token QR acak yang bisa dicabut, HTTPS dan kebijakan akses, uji gerbang, keamanan/privasi, backup dan prosedur pemulihan.
-- Demo dibatasi untuk pemilik Site, jangan masukkan identitas siswa asli. QR demo dapat diprediksi; akun dan kata sandi demo tidak boleh dipakai untuk produksi.
+## Remaining
+Live browser/phone tests, hosting migration and performance, verification and approval process by school staff, audit logs, retention/backups, queueing and recovery when offline, attendance correction/holidays, and QR-sharing prevention remain open. The random QR is a bearer credential; staff should verify the student presenting it.
