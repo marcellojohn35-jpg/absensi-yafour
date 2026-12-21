@@ -13,13 +13,18 @@ assert.equal(sqlite.prepare('SELECT COUNT(DISTINCT token) n FROM students').get(
 const env={YAF_BOOTSTRAP_PASSWORD:'Synthetic-bootstrap-test-only-29!',DB:{prepare(sql){let values=[];const q={bind(...v){values=v;return q},async all(){return {results:sqlite.prepare(sql).all(...values)}},async first(){return sqlite.prepare(sql).get(...values)||null},async run(){return {meta:sqlite.prepare(sql).run(...values)}}};return q}}};
 const request=(path,body,cookie='',owner='audit-owner',origin='https://test.example')=>new Request('https://test.example'+path,{method:body===undefined?'GET':'POST',headers:{...(owner?{'oai-authenticated-user-id':owner}:{}),...(cookie?{cookie}:{}),...(body!==undefined?{origin,'content-type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)});
 const call=(path,body,cookie,owner,origin)=>api(request(path,body,cookie,owner,origin),env);
-const login=async(id,password,owner='audit-owner')=>{const r=await call('/api/login',{id,password},'',owner);assert.equal(r.status,200);return r.headers.get('Set-Cookie').split(';')[0]};
+const login=async(id,password,role,owner='audit-owner')=>{const r=await call('/api/login',{id,password,role},'',owner);assert.equal(r.status,200);return r.headers.get('Set-Cookie').split(';')[0]};
 const status=async(path,body,cookie,want,owner,origin)=>{const r=await call(path,body,cookie,owner,origin);assert.equal(r.status,want,await r.clone().text());return r};
 const get=async(path,cookie)=>await (await status(path,undefined,cookie,200)).json();
 const change=async(cookie,current,password)=>await status('/api/password',{current,password},cookie,200);
 try{
- await status('/api/state',undefined,'',401,'');await status('/api/login',{id:'admin-demo',password:'incorrect'},'',401);
- const admin=await login('admin-demo',env.YAF_BOOTSTRAP_PASSWORD);
+ await status('/api/state',undefined,'',401,'');await status('/api/login',{id:'admin-demo',password:'incorrect',role:'admin'},'',401);
+ for(const role of ['student','guru','parent',undefined,'invalid']){
+  const r=await status('/api/login',{id:'admin-demo',password:env.YAF_BOOTSTRAP_PASSWORD,role},'',401,'bootstrap-mismatch-'+role);
+  assert.equal(r.headers.get('set-cookie'),null);
+ }
+ assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM accounts').get().n,0);
+ const admin=await login('admin-demo',env.YAF_BOOTSTRAP_PASSWORD,'admin');
  await status('/api/cards',undefined,admin,403);await change(admin,env.YAF_BOOTSTRAP_PASSWORD,'Synthetic-admin-changed-03!');
  await status('/api/state',undefined,admin,401,'other-owner');
  await status('/api/admin/schedule',{weekday:1,enabled:true,cutoff:'07:00'},admin,403,'audit-owner','https://other.example');
@@ -35,13 +40,22 @@ try{
  const roleCookies={};
  for(const [role,id,studentId] of [['student','0000000002',2],['parent','parent-test',2],['guru','teacher-test',null]]){
   const created=await (await status('/api/admin/account',{id,role,studentId},admin,201)).json();
-  await status('/api/login',{id,password:created.temporaryPassword},'',403,'pending-'+role);
+  await status('/api/login',{id,password:created.temporaryPassword,role},'',403,'pending-'+role);
   await status('/api/admin/review',{id,status:'active'},admin,200);
-  const c=await login(id,created.temporaryPassword);
+  for(const wrongRole of ['student','guru','parent','admin'].filter(r=>r!==role)){
+   const r=await status('/api/login',{id,password:created.temporaryPassword,role:wrongRole},'',401,'wrong-portal-'+role+'-'+wrongRole);
+   assert.equal(r.headers.get('set-cookie'),null);
+  }
+  const c=await login(id,created.temporaryPassword,role);
   await status('/api/scan',{token:cards[0].token},c,403);
   await change(c,created.temporaryPassword,'Synthetic-'+role+'-changed-123!');
   roleCookies[role]=c;
  }
+ for(const role of ['student','guru','parent']){
+  const r=await status('/api/login',{id:'admin-demo',password:'Synthetic-admin-changed-03!',role},'',401,'admin-mismatch-'+role);
+  assert.equal(r.headers.get('set-cookie'),null);
+ }
+ console.log('PASS role portals: 4 correct logins, 12 mismatched role rejections, missing/invalid role, bootstrap remains admin-only, no cookies on rejection');
  const {student,parent,guru}=roleCookies;
  assert.deepEqual((await get('/api/cards',student)).cards.map(s=>s.id),[2]);
  await status('/api/cards',undefined,parent,403);await status('/api/cards',undefined,guru,403);

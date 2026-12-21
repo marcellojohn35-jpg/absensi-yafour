@@ -2,13 +2,13 @@
 const day=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const now=()=>new Intl.DateTimeFormat('id-ID',{timeZone:'Asia/Jakarta',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date()).replaceAll('.',':');
 const dateLabel=()=>new Intl.DateTimeFormat('id-ID',{timeZone:'Asia/Jakarta',weekday:'long',day:'numeric',month:'long',year:'numeric'}).format(new Date());
-let students=[],cardList=[],qrImages={};
+let students=[],cardList=[],qrImages={},loginRole=null;
 let state={records:[],approvals:[],notices:[]},serverReady=false,serverDay=null,account=null;
 async function requestApi(path,body){const res=await fetch(path,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const value=await res.json();if(!res.ok){const e=new Error(value.error||'Permintaan gagal.');e.status=res.status;throw e}return value}
 const allowedPages={admin:['dashboard','scanner','students','cards','approvals','schedule','password'],guru:['scanner','students','password'],student:['student','password'],parent:['parent','password']};
 const permitted=p=>account&&(account.mustChange?p==='password':(allowedPages[account.role]||[]).includes(p));
 function applyState(value){state=value;students=value.students||[];account=value.account;serverDay=value.day;serverReady=true;if(!permitted(page))page=account.mustChange?'password':allowedPages[account.role][0];document.querySelector('.demo').textContent='DEMO • DATABASE ONLINE'}
-function showLogin(){stopCam();account=null;students=[];cardList=[];qrImages={};serverReady=false;state={records:[],approvals:[],notices:[]};page='login';location.hash='login';render()}
+function showLogin(){stopCam();loginRole=null;account=null;students=[];cardList=[];qrImages={};serverReady=false;state={records:[],approvals:[],notices:[]};page='login';location.hash='login';render()}
 let refreshEpoch=0,pushBusy=false,pushMessage="";
 async function refresh(){const epoch=++refreshEpoch;try{const value=await requestApi('/api/state');if(epoch!==refreshEpoch)return;applyState(value);if(['cards','student'].includes(page)){const result=await requestApi('/api/cards');if(epoch!==refreshEpoch)return;cardList=result.cards;qrImages=Object.fromEntries(cardList.map(s=>[s.id,qrImage(s.token)]))}else{cardList=[];qrImages={}}render()}catch(e){if(epoch!==refreshEpoch)return;if(e.status===401){showLogin();return}serverReady=false;document.querySelector('.demo').textContent='DEMO • DATABASE OFFLINE';$('#content').innerHTML='<section class="card"><h2>Database belum tersedia</h2><p class="sub">Muat ulang halaman untuk mencoba lagi.</p><button class="btn" onclick="location.reload()">Muat ulang</button></section>'}}
 const $=s=>document.querySelector(s);let page='dashboard',selected=2,stream=null,cameraLoop=null,toastTimer=null;
@@ -96,14 +96,34 @@ function bindPush(){
  };
  $('#pushEnable').onclick=()=>action('enable');$('#pushTest').onclick=()=>action('test');$('#pushDisable').onclick=()=>action('disable');
 }
-function login(){return '<div class="login card"><p class="eyebrow">Absensi Yafour</p><h1>Masuk akun</h1><p class="sub">Uji akses dengan akun fiktif yang tersedia.</p><form id="loginForm"><div class="field"><label for="loginId">NISN / ID akun demo</label><input id="loginId" autocomplete="username" placeholder="Contoh: admin-demo" required maxlength="40"></div><div class="field"><label for="demoPass">Password</label><input id="demoPass" type="password" autocomplete="current-password" required maxlength="72"></div><button type="submit" class="btn primary" style="width:100%">Masuk</button><p id="loginResult" class="sub" role="status" style="margin-top:12px"></p></form><div class="note">Gunakan akun yang diberikan admin; jangan masukkan identitas atau password pribadi.</div></div>'}
+const loginPortals={
+ student:{name:'Siswa',description:'Kartu QR dan riwayat kehadiran',identifier:'NISN / ID siswa demo',icon:'🎓'},
+ guru:{name:'Guru',description:'Pindai kartu QR dan pantau kehadiran',identifier:'ID akun guru',icon:'▦'},
+ parent:{name:'Orang Tua',description:'Pantau kehadiran anak',identifier:'ID akun orang tua',icon:'♧'},
+ admin:{name:'Administrator',description:'Kelola data siswa, akun, dan jadwal',identifier:'ID administrator',icon:'⚙'}
+};
+function login(){
+ const choose=Object.entries(loginPortals).map(([role,p])=>'<button type="button" class="portal-choice'+(role==='admin'?' admin-choice':'')+'" data-login-role="'+role+'"><span class="portal-icon" aria-hidden="true">'+p.icon+'</span><span class="portal-copy"><strong>Login '+p.name+'</strong><span>'+p.description+'</span></span><span class="portal-arrow" aria-hidden="true">›</span></button>').join('');
+ const selected=loginPortals[loginRole];
+ const brand='<div class="portal-brand"><span class="portal-logo" aria-hidden="true">Y.</span><p class="eyebrow">Absensi Yafour</p></div>';
+ if(!selected)return '<section class="login card portal-panel" aria-labelledby="portalTitle">'+brand+'<h1 id="portalTitle">Pilih portal masuk</h1><p class="sub">Masuk sesuai peran Anda di sekolah.</p><div class="portal-list">'+choose+'</div><p class="tiny portal-note">Demo privat · Gunakan data fiktif saja.</p></section>';
+ return '<section class="login card portal-panel" aria-labelledby="portalTitle"><button type="button" class="portal-back" id="backPortal">← Pilihan portal</button>'+brand+'<h1 id="portalTitle">Login '+selected.name+'</h1><p class="sub">Masukkan akun yang diberikan administrator.</p><form id="loginForm"><div class="field"><label for="loginId">'+selected.identifier+'</label><input id="loginId" autocomplete="username" autocapitalize="none" required maxlength="40"></div><div class="field"><label for="demoPass">Password</label><input id="demoPass" type="password" autocomplete="current-password" required maxlength="72"></div><button type="submit" class="btn primary portal-submit">Masuk</button><p id="loginResult" class="sub" role="status"></p></form><p class="tiny portal-note">Gunakan akun demo; jangan masukkan identitas atau password pribadi.</p></section>';
+}
+function bindLogin(){
+ document.querySelectorAll('[data-login-role]').forEach(b=>b.onclick=()=>{loginRole=b.dataset.loginRole;render();$('#loginId').focus()});
+ const form=$('#loginForm');if(!form)return;
+ const back=$('#backPortal');
+ back.onclick=()=>{const previous=loginRole;loginRole=null;render();document.querySelector('[data-login-role="'+previous+'"]').focus()};
+ form.onsubmit=async e=>{e.preventDefault();const b=form.querySelector('button'),out=$('#loginResult');if(b.disabled)return;const role=loginRole;b.disabled=true;back.disabled=true;out.textContent='Memeriksa akun…';try{await requestApi('/api/login',{id:$('#loginId').value.trim(),password:$('#demoPass').value,role});loginRole=null;await refresh();location.hash=page}catch(err){out.textContent=err.message;b.disabled=false;back.disabled=false}};
+}
+
 function stopCam(){if(cameraLoop)clearInterval(cameraLoop);cameraLoop=null;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null}
 function go(p){if(!permitted(p))return;stopCam();page=p;location.hash=p;if(!['cards','student'].includes(p))render();else $('#content').innerHTML='<section class="card">Memuat kartu yang diizinkan…</section>';$('#side').classList.remove('open');if(p!=='scanner')refresh()}
 function render(){const names={dashboard:'Ringkasan',scanner:'Scan absensi',students:'Data siswa',cards:'Kartu QR',approvals:'Persetujuan akun',student:'Portal siswa',parent:'Portal orang tua',login:'Login',schedule:'Jadwal',password:'Ganti password'};
  document.body.classList.toggle('signed-out',!account);
  document.querySelectorAll('nav button[data-page]').forEach(b=>{b.hidden=!permitted(b.dataset.page);b.classList.toggle('active',b.dataset.page===page)});
  $('#logout').hidden=!account;
- if(!account){$('#crumb').textContent='Absensi Yafour';$('.demo').textContent='DEMO PRIVAT';$('#content').innerHTML=login();$('#loginForm').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button'),out=$('#loginResult');b.disabled=true;out.textContent='Memeriksa akun…';try{await requestApi('/api/login',{id:$('#loginId').value.trim(),password:$('#demoPass').value});await refresh();location.hash=page}catch(err){out.textContent=err.message;b.disabled=false}};return}
+ if(!account){$('#crumb').textContent='Absensi Yafour';$('.demo').textContent='DEMO PRIVAT';$('#content').innerHTML=login();bindLogin();return}
  if(!serverReady)return;
  if(!permitted(page))page=account.mustChange?'password':allowedPages[account.role][0];
  $('#crumb').textContent='Absensi / '+names[page];$('#content').innerHTML=({dashboard,scanner,students:listStudents,cards,approvals,student:()=>profile(false),parent:()=>profile(true),schedule:schedulePage,password:passwordPage}[page])();bindAdmin();if(page==='parent')bindPush();if(page==='scanner')bindScanner();if(page==='cards'){$('#downloadClass').onclick=e=>downloadCards(cardList.filter(s=>s.kelas===$('#cardClass').value),'kelas-'+$('#cardClass').value,e.currentTarget);$('#cardClass').onchange=e=>{$('#printArea').innerHTML=cardList.filter(s=>s.kelas===e.target.value).map(qrCard).join('')}};if(page==='students'){$('#exportCsv').onclick=exportCsv;$('#search').oninput=e=>{$('#studentTable').innerHTML=table(students.filter(s=>(s.name+' '+s.kelas).toLowerCase().includes(e.target.value.trim().toLowerCase())))}};

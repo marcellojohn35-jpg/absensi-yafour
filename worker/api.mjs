@@ -19,16 +19,16 @@ async function login(req,env,owner,body){
  const db=env.DB,ms=Date.now(),windowStart=Math.floor(ms/60000)*60000;
  await db.prepare('INSERT INTO demo_login_attempts(owner_id,window_start,attempts) VALUES (?,?,1) ON CONFLICT(owner_id) DO UPDATE SET attempts=CASE WHEN window_start=excluded.window_start THEN attempts+1 ELSE 1 END,window_start=excluded.window_start').bind(owner,windowStart).run();
  if((await db.prepare('SELECT attempts FROM demo_login_attempts WHERE owner_id=?').bind(owner).first()).attempts>10)return err('Terlalu banyak percobaan. Tunggu satu menit.',429);
- if(typeof body.id!=='string'||typeof body.password!=='string'||body.password.length>72)return err('ID atau password salah.',401);
+ if(!['student','guru','parent','admin'].includes(body.role)||typeof body.id!=='string'||typeof body.password!=='string'||body.password.length>72)return err('ID atau password salah.',401);
  let a=await getAccount(db,body.id);
  // Bootstrap is only possible from the private deployment, with a configured unique secret.
- if(!a&&body.id==='admin-demo'&&validPassword(env.YAF_BOOTSTRAP_PASSWORD)&&equal(body.password,env.YAF_BOOTSTRAP_PASSWORD)){
+ if(!a&&body.role==='admin'&&body.id==='admin-demo'&&validPassword(env.YAF_BOOTSTRAP_PASSWORD)&&equal(body.password,env.YAF_BOOTSTRAP_PASSWORD)){
   const salt=random(),hash=await passwordHash(body.password,salt);
   await db.prepare("INSERT INTO accounts(id,role,student_id,salt,password_hash,status,must_change,created_at) SELECT 'admin-demo','admin',NULL,?,?,'active',1,? WHERE NOT EXISTS(SELECT 1 FROM accounts WHERE role='admin') ON CONFLICT(id) DO NOTHING").bind(salt,hash,ms).run();
   a=await getAccount(db,body.id);
  }
  const hash=await passwordHash(body.password,a?.salt||'000000000000000000000000000000000000000000000000');
- if(!a||!equal(hash,a.password_hash))return err('ID atau password salah.',401);
+ if(!a||!equal(hash,a.password_hash)||a.role!==body.role)return err('ID atau password salah.',401);
  if(a.status!=='active')return err('Akun belum disetujui atau dinonaktifkan.',403);
  if(a.student_id&&!await db.prepare('SELECT id FROM students WHERE id=? AND active=1').bind(a.student_id).first())return err('Profil siswa tidak aktif.',403);
  const token=random(32),old=extractToken(req);

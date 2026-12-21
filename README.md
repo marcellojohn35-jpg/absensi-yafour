@@ -3,6 +3,7 @@
 Private school attendance prototype. Only synthetic records are permitted until the school approves an actual pilot. P0 is a source release; the previous privately hosted V0.7 remains unchanged.
 
 ## Changes
+- Four role-specific sign-in portals (student, teacher, parent, administrator). The API requires the selected role and rejects mismatched credentials without issuing a session; existing approved accounts and passwords remain unchanged.
 - Persistent students, create/edit/deactivate/reactivate, opaque DB-generated 192-bit QR tokens and replacement. Old demo QR codes intentionally fail after migration. Existing attendance is copied and retained.
 - Accounts have independently salted password hashes, generated one-time temporary passwords, required password change, admin approval, reset and revocation. Admin checks guardian/student relationship manually before approval; this is not identity verification automation.
 - Role-scoped API roster and card endpoints; student gets own card only, parent gets linked attendance and no QR token, gate teacher sees active roster but not cards. Static browser assets no longer contain QR packs, roster, or shared passwords. The older QR files are synthetic test fixtures only.
