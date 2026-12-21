@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {api} from '../worker/api.mjs';
 const dir=mkdtempSync(join(tmpdir(),'yafour-test-'));const file=join(dir,'attendance.sqlite');let sqlite=new DatabaseSync(file);
-for(const migration of ['0000_attendance','0001_demo_login','0002_push'])sqlite.exec(readFileSync('drizzle/'+migration+'.sql','utf8'));
+for(const migration of ['0000_attendance','0001_demo_login','0002_push','0003_expand_roster'])sqlite.exec(readFileSync('drizzle/'+migration+'.sql','utf8'));
 const env={DB:{prepare(sql){let values=[];const q={bind(...v){values=v;return q},async all(){return {results:sqlite.prepare(sql).all(...values)}},async first(){return sqlite.prepare(sql).get(...values)||null},async run(){return {meta:sqlite.prepare(sql).run(...values)}}};return q}}};
 function req(path,body,cookie='',auth='test-owner',origin='https://demo.example'){return new Request('https://demo.example'+path,{method:body===undefined?'GET':'POST',headers:{...(auth?{'oai-authenticated-user-id':auth}:{}),...(cookie?{cookie}:{}),...(body!==undefined?{origin,'content-type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)})}
 const call=(...args)=>api(req(...args),env);
@@ -62,5 +62,18 @@ assert.equal((await call('/api/push/remove',{endpoint},parent)).status,200);
 assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM push_subscriptions').get().n,0);
 assert.equal((await call('/api/logout',{},parent)).status,200);
 assert.equal((await call('/api/state',undefined,parent)).status,401);
+// Exercise all 458 student tokens through the authenticated API, not direct SQL.
+const start=performance.now();
+for(let n=1;n<=458;n++){
+ const token='YF-DEMO-'+String(n).padStart(2,'0');
+ const response=await call('/api/scan',{token},admin);
+ assert.equal(response.status,[2,3].includes(n)?409:201);
+}
+for(let n=1;n<=458;n++)assert.equal((await call('/api/scan',{token:'YF-DEMO-'+String(n).padStart(2,'0')},teacher)).status,409);
+assert.equal((await call('/api/scan',{token:'YF-DEMO-459'},admin)).status,400);
+assert.equal((await call('/api/state',undefined,student)).status,200);
+assert.deepEqual((await (await call('/api/state',undefined,student)).json()).records.map(r=>r.id),[2]);
+assert.equal((await (await call('/api/state',undefined,admin)).json()).records.length,458);
+console.log('PASS: 458 API scans and 458 duplicate attempts, '+Math.round(performance.now()-start)+' ms (local SQLite adapter, not hosted throughput)');
 console.log('PASS: login, wrong password, pending approval, role permissions, identity-bound sessions, CSRF, duplicate scans, readback, parent isolation, authorized push registration, scan-to-push trigger (mock transport), logout');
 }finally{sqlite.close();rmSync(dir,{recursive:true,force:true})}

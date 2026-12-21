@@ -1,5 +1,6 @@
 """Independently decode each generated QR PNG using libzbar."""
 from pathlib import Path
+import base64, io, json
 from ctypes import CDLL,c_void_p,c_uint,c_ulong,c_int,c_char_p,create_string_buffer
 from ctypes.util import find_library
 from PIL import Image
@@ -18,9 +19,12 @@ first=bind('zbar_image_first_symbol',c_void_p,[c_void_p])
 data=bind('zbar_symbol_get_data',c_char_p,[c_void_p])
 scanner=scanner_create()
 try:
-    for n in range(1,9):
-        png=Path(__file__).resolve().parents[1]/'web'/'qr'/f'{n}.png'
-        with Image.open(png) as im:
+    root=Path(__file__).resolve().parents[1]/'web'
+    packs={}
+    for p in root.glob('qr-pack-*.json'): packs.update(json.loads(p.read_text()))
+    assert len(packs)==458
+    for n in range(1,459):
+        with Image.open(io.BytesIO(base64.b64decode(packs[str(n)]))) as im:
             im=im.convert('L'); raw=im.tobytes(); buffer=create_string_buffer(raw)
             img=image_create()
             try:
@@ -31,4 +35,4 @@ try:
                 assert data(first(img)).decode()==f'YF-DEMO-{n:02d}'
             finally: image_destroy(img)
 finally: scanner_destroy(scanner)
-print('PASS: 8/8 QR PNGs decoded by independent ZBar library with expected payloads')
+print('PASS: 458/458 QR PNGs decoded by independent ZBar library with expected payloads')

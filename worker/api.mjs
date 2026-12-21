@@ -1,13 +1,21 @@
 import accounts from "./demo-accounts.json" with {type:"json"};
 import {validEndpoint,vapidPublic,notifyStudent,testPush} from './push.mjs';
-const students=[['Dina Pratama','X-1'],['Raka Wijaya','XI-4'],['Nadia Putri','XI-4'],['Faris Aditya','XII-2'],['Nala Sari','X-1'],['Bayu Ramadhan','XI-4'],['Alya Mutiara','XII-2'],['Rian Saputra','X-1']];
+import {students} from './roster.mjs';
 const clock=()=>{const f=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});const p=Object.fromEntries(f.formatToParts(new Date()).map(x=>[x.type,x.value]));return {day:p.year+'-'+p.month+'-'+p.day,time:p.hour+':'+p.minute+':'+p.second}};
 const json=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
-async function state(db){
- const {results:rows}=await db.prepare('SELECT student_id AS id, day AS date, time, status FROM attendance ORDER BY day,time').all();
+async function roleState(db,a){
+ const day=clock().day;
+ const child=Number.isInteger(a.studentId);
+ const recent=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-30*86400000));
+ const query=child?db.prepare('SELECT student_id AS id, day AS date,time,status FROM attendance WHERE student_id=? AND day>=? ORDER BY day,time').bind(a.studentId,recent):db.prepare('SELECT student_id AS id, day AS date,time,status FROM attendance WHERE day=? ORDER BY time').bind(day);
+ const {results:records}=await query.all();
+ let approvals=[];
+ if(a.role==='admin'){
  const {results:decisions}=await db.prepare('SELECT request_id, decision FROM approval_decisions').all();
- const approvals=[{id:1,name:'Orang tua Raka (demo)',role:'Orang tua',status:'Menunggu'},{id:2,name:'Petugas piket (demo)',role:'Guru',status:'Menunggu'}].map(a=>({...a,status:decisions.find(x=>x.request_id===a.id)?.decision||a.status}));
- return {records:rows,approvals,notices:rows.map(r=>({id:r.id,date:r.date,time:r.time,message:students[r.id-1][0]+' tercatat tiba di sekolah pukul '+r.time+' WIB (simulasi).'})),day:clock().day};
+ approvals=[{id:1,name:'Orang tua Raka (demo)',role:'Orang tua',status:'Menunggu'},{id:2,name:'Petugas piket (demo)',role:'Guru',status:'Menunggu'}].map(x=>({...x,status:decisions.find(y=>y.request_id===x.id)?.decision||x.status}));
+ }
+ const notices=a.role==='parent'?records.map(r=>({id:r.id,date:r.date,time:r.time,message:students[r.id-1].name+' tercatat tiba di sekolah pukul '+r.time+' WIB (simulasi).'})):[];
+ return {records,approvals,notices,day,account:authInfo(a)};
 }
 const encoder=new TextEncoder();
 const hex=bytes=>Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
@@ -34,7 +42,6 @@ async function login(req,db,owner,body){
  await db.prepare('INSERT INTO demo_sessions(token_hash,owner_id,account_id,expires_at) VALUES (?,?,?,?)').bind(await digest(token),owner,a.id,ms+8*60*60*1000).run();
  return Response.json({account:authInfo(a)},{headers:{'Cache-Control':'no-store','Set-Cookie':sessionCookie(token,28800)}})
 }
-async function roleState(db,a){const result=await state(db);if(a.studentId){result.records=result.records.filter(r=>r.id===a.studentId);result.notices=result.notices.filter(r=>r.id===a.studentId)}if(a.role!=='admin')result.approvals=[];if(a.role==='student'||a.role==='guru')result.notices=[];return {...result,account:authInfo(a)}}
 export async function api(request,env,ctx){
  const url=new URL(request.url);
  const owner=request.headers.get('oai-authenticated-user-id');
@@ -79,8 +86,8 @@ export async function api(request,env,ctx){
  }
  if(url.pathname==='/api/scan'){
   if(!['admin','guru'].includes(account.role))return json({error:'Akses scanner hanya untuk petugas.'},403);
-  const match=typeof body.token==='string'&&/^YF-DEMO-0([1-8])$/.exec(body.token.trim().toUpperCase());if(!match)return json({error:'Token demo tidak ditemukan.'},400);
-  const id=Number(match[1]),{day,time}=clock(),status=time>='07:00:00'?'Terlambat':'Hadir';
+  const matched=typeof body.token==='string'&&students.find(s=>s.token===body.token.trim().toUpperCase());if(!matched)return json({error:'Token demo tidak ditemukan.'},400);
+  const id=matched.id,{day,time}=clock(),status=time>='07:00:00'?'Terlambat':'Hadir';
   const insert=await env.DB.prepare('INSERT INTO attendance (student_id,day,time,status) VALUES (?,?,?,?) ON CONFLICT(student_id,day) DO NOTHING').bind(id,day,time,status).run();
   if(!insert.meta.changes)return json({error:'Siswa sudah tercatat hari ini. Tidak ada notifikasi ganda.'},409);
   if(env.YAF_VAPID_JWK&&ctx?.waitUntil)ctx.waitUntil(notifyStudent(env.DB,id,JSON.parse(env.YAF_VAPID_JWK)).catch(()=>{}));
