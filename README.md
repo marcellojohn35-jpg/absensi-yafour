@@ -29,3 +29,9 @@ The build bundles the pinned qrcode-terminal QR encoder (MIT-licensed upstream Q
 
 ## Remaining
 Live browser/phone tests, hosting migration and performance, verification and approval process by school staff, audit logs, retention/backups, queueing and recovery when offline, attendance correction/holidays, and QR-sharing prevention remain open. The random QR is a bearer credential; staff should verify the student presenting it.
+
+## V0.9 staging operations
+- Admin-only dated reports and CSV, manual attendance corrections with a required reason, actor and timestamp. Raw scans stay immutable in the application; the newest correction changes the effective attendance for student, guardian and staff.
+- Admin-only school holidays (set/cancel with reason); holidays block new QR scans, never erase existing attendance. Holiday decisions are retained.
+- The report includes original scans, corrections and holiday history. This is an operational attendance audit, not yet a comprehensive security/account audit or independent tamper-proof storage.
+- Apply migration 0005 only to staging using synthetic data. Prior raw attendance is preserved. Test results below are local, not a school-approved production launch.
