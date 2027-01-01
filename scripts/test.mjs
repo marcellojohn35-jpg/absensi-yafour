@@ -39,7 +39,7 @@ try{
  await status('/api/admin/schedule',{weekday:1,enabled:true,cutoff:'25:00'},admin,400);
  const roleCookies={};
  for(const [role,id,studentId] of [['student','0000000002',2],['parent','parent-test',2],['guru','teacher-test',null]]){
-  const created=await (await status('/api/admin/account',{id,role,studentId},admin,201)).json();
+  const created=await (await status('/api/admin/account',{id,role,studentId},admin,201)).json();assert.equal(created.temporaryPassword,'12345678');
   if(role==='student')await status('/api/admin/account',{id:'duplicate-student',role,studentId},admin,409);
   for(const wrongRole of ['student','guru','parent','admin'].filter(r=>r!==role)){
    const r=await status('/api/login',{id,password:created.temporaryPassword,role:wrongRole},'',401,'wrong-portal-'+role+'-'+wrongRole);
@@ -123,7 +123,7 @@ await Promise.all(tasks);assert.equal(sent,1);
  const reset=await (await status('/api/admin/reset',{id:'teacher-test'},admin,200)).json();assert.ok(reset.temporaryPassword);
  await status('/api/state',undefined,guru,401);
  assert.equal((await get('/api/state',admin)).records.length,459);
- console.log('PASS P0: migration/history, 459 DB students, unique random QR, rotation/revocation, 459 scans + duplicates, schedule, RBAC, bootstrap, unique passwords, forced change, parent isolation, session revocation, CSRF');
+ console.log('PASS P0: migration/history, 459 DB students, unique random QR, rotation/revocation, 459 scans + duplicates, schedule, RBAC, bootstrap, default password, forced change, parent isolation, session revocation, CSRF');
  const rows=[{code:'demo-1',name:'Fiktif Impor A',kelas:'XI-4'},{code:'demo-2',name:'Fiktif Impor B',kelas:'XI-4'}];
  await status('/api/admin/import',{rows:[rows[0],rows[0]]},admin,400);
  assert.deepEqual(await (await status('/api/admin/import',{rows},admin,201)).json(),{added:2,skipped:0});
