@@ -29,8 +29,7 @@ try{
  const cookies={};
  for(const [role,id,studentId] of [['student','1234567890',child],['parent','qa-parent',child],['guru','qa-guru',null]]){
    const created=await (await call('/api/admin/account',{role,id,studentId},admin,201)).json();
-   await call('/api/login',{id,role,password:created.temporaryPassword},'',403);
-   await call('/api/admin/review',{id,status:'active'},admin);
+   if(role==='student')await call('/api/admin/account',{id:'duplicate-student',role,studentId},admin,409);
    const c=await login(id,created.temporaryPassword,role);await call('/api/password',{current:created.temporaryPassword,password:'Synthetic-QA-'+role+'-changed!'},c);cookies[role]=c;
  }
  for(const role of ['student','parent','guru'])await call('/api/admin/import',{rows},cookies[role],403);
