@@ -1,4 +1,4 @@
-import {validEndpoint,vapidPublic,notifyStudent,testPush} from './push.mjs';
+import {validEndpoint,vapidPublic,notifyStudent,testPush,pushRequest} from './push.mjs';
 const clock=()=>{const f=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit',hour:'numeric',minute:'2-digit',second:'2-digit',hourCycle:'h23',weekday:'short'});const p=Object.fromEntries(f.formatToParts(new Date()).map(x=>[x.type,x.value]));return {day:p.year+'-'+p.month+'-'+p.day,time:p.hour.padStart(2,'0')+':'+p.minute+':'+p.second,weekday:['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].indexOf(p.weekday)}};
 const json=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const err=(error,status=400)=>json({error},status);
@@ -69,6 +69,7 @@ export async function api(request,env,ctx){
  if(!owner)return err('Akses privat diperlukan.',401);if(!db)return err('Database belum tersedia.',503);
  const a=await session(request,db,owner);
  if(request.method==='GET'){
+  if(url.pathname==='/api/guardian-key'){if(!env.YAF_VAPID_JWK)return err('Notifikasi belum dikonfigurasi.',503);return json({key:vapidPublic(JSON.parse(env.YAF_VAPID_JWK))})}
   if(!a)return err('Masuk dahulu.',401);
   if(url.pathname==='/api/state')return json(await roleState(db,a));
   if(a.must_change)return err('Ganti password terlebih dahulu.',403);
@@ -92,6 +93,7 @@ export async function api(request,env,ctx){
    const cards=await all(a.role==='student'?db.prepare('SELECT id,name,kelas,token FROM students WHERE id=? AND active=1').bind(a.student_id):db.prepare('SELECT id,name,kelas,token FROM students WHERE active=1 ORDER BY id'));
    return json({cards});
   }
+  if(url.pathname==='/api/admin/guardian-devices'){if(a.role!=='admin')return err('Akses admin diperlukan.',403);return json({devices:await all(db.prepare('SELECT g.id,g.student_id AS studentId,g.label,g.created_at AS createdAt,g.last_status,s.name,s.kelas FROM guardian_devices g JOIN students s ON s.id=g.student_id ORDER BY g.created_at DESC'))})}
   if(url.pathname==='/api/push-key'){
    if(a.role!=='parent')return err('Akses orang tua diperlukan.',403);
    if(!env.YAF_VAPID_JWK)return err('Notifikasi belum dikonfigurasi.',503);
@@ -104,6 +106,23 @@ export async function api(request,env,ctx){
  const contents=await request.text();if(contents.length>(url.pathname==='/api/admin/import'?131072:4096))return err('Permintaan terlalu besar.',413);
  let body;try{body=JSON.parse(contents)}catch{return err('Data tidak valid.')};if(!body||typeof body!=='object'||Array.isArray(body))return err('Data tidak valid.');
  if(url.pathname==='/api/login')return login(request,env,owner,body);
+ if(url.pathname==='/api/guardian/activate'){
+  if(!env.YAF_VAPID_JWK)return err('Notifikasi belum dikonfigurasi.',503);
+  if(typeof body.code!=='string'||!/^[a-f0-9]{32}$/.test(body.code)||!validEndpoint(body.endpoint)||typeof body.label!=='string'||body.label.trim().length<2||body.label.trim().length>40||/[\x00-\x1f]/.test(body.label))return err('Data aktivasi tidak valid.');
+  if(await db.prepare('SELECT id FROM guardian_devices WHERE endpoint=?').bind(body.endpoint).first())return err('Perangkat ini sudah terdaftar. Hubungi admin untuk melepasnya.',409);
+  const claim=await db.prepare('UPDATE guardian_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL AND expires_at>? AND EXISTS(SELECT 1 FROM students s WHERE s.id=guardian_codes.student_id AND s.active=1) RETURNING student_id').bind(Date.now(),await digest(body.code),Date.now()).first();
+  if(!claim)return err('Kode salah, sudah dipakai, atau kedaluwarsa.',403);
+  const token=random(32),id=random(12);const result=await db.prepare('INSERT INTO guardian_devices(id,token_hash,student_id,endpoint,label,created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(endpoint) DO NOTHING').bind(id,await digest(token),claim.student_id,body.endpoint,body.label.trim(),Date.now()).run();
+  if(!result.meta.changes)return err('Perangkat sudah terdaftar; minta kode baru.',409);
+  return json({token},201)
+ }
+ if(url.pathname==='/api/guardian/test'){
+  if(!env.YAF_VAPID_JWK)return err('Notifikasi belum dikonfigurasi.',503);
+  if(typeof body.token!=='string'||!/^[a-f0-9]{64}$/.test(body.token))return err('Perangkat belum terdaftar.',403);
+  const row=await db.prepare('SELECT id,endpoint FROM guardian_devices WHERE token_hash=?').bind(await digest(body.token)).first();if(!row)return err('Perangkat belum terdaftar atau sudah dicabut.',403);
+  const claim=await db.prepare('UPDATE guardian_devices SET last_test=? WHERE id=? AND last_test<?').bind(Date.now(),row.id,Date.now()-60000).run();if(!claim.meta.changes)return err('Tunggu satu menit sebelum menguji lagi.',429);
+  const result=await pushRequest(row.endpoint,JSON.parse(env.YAF_VAPID_JWK));await db.prepare('UPDATE guardian_devices SET last_status=? WHERE id=?').bind(result,row.id).run();return json({result})
+ }
  if(url.pathname==='/api/admin-recovery'){
   if(typeof body.code!=='string'||!/^[a-f0-9]{64}$/.test(body.code)||!validPassword(body.password))return err('Kode atau password tidak valid.');
   const recovery=await digest(body.code);
@@ -130,6 +149,14 @@ export async function api(request,env,ctx){
  if(a.must_change)return err('Ganti password terlebih dahulu.',403);
  if(url.pathname.startsWith('/api/admin/')){
   if(a.role!=='admin')return err('Akses admin diperlukan.',403);
+  if(url.pathname==='/api/admin/guardian-code'){
+   if(!Number.isInteger(body.studentId)||!await db.prepare('SELECT id FROM students WHERE id=? AND active=1').bind(body.studentId).first())return err('Pilih siswa aktif.');
+   const code=random(16),expiresAt=Date.now()+15*60000;await db.prepare('INSERT INTO guardian_codes(code_hash,student_id,expires_at) VALUES (?,?,?)').bind(await digest(code),body.studentId,expiresAt).run();return json({code,expiresAt},201)
+  }
+  if(url.pathname==='/api/admin/guardian-revoke'){
+   if(typeof body.id!=='string'||!/^[a-f0-9]{24}$/.test(body.id))return err('ID perangkat tidak valid.');
+   const r=await db.prepare('DELETE FROM guardian_devices WHERE id=?').bind(body.id).run();if(!r.meta.changes)return err('Perangkat tidak ditemukan.',404);return json({ok:true})
+  }
   if(url.pathname==='/api/admin/recovery-code'){
    if(typeof body.current!=='string'||body.current.length>72||!equal(await passwordHash(body.current,a.salt),a.password_hash))return err('Password saat ini salah.',403);
    const code=random(32),expiresAt=Date.now()+30*86400000;
@@ -174,7 +201,7 @@ export async function api(request,env,ctx){
    const active=body.action==='disable'?0:1;
    const sql=body.action==='rotate'?"UPDATE students SET token='YF-'||lower(hex(randomblob(24))) WHERE id=? AND active=1":"UPDATE students SET active=?,token='YF-'||lower(hex(randomblob(24))) WHERE id=?";
    const r=await (body.action==='rotate'?db.prepare(sql).bind(body.id):db.prepare(sql).bind(active,body.id)).run();if(!r.meta.changes)return err('Siswa tidak ditemukan.',404);
-   if(body.action==='disable'){await db.prepare('DELETE FROM demo_sessions WHERE account_id IN (SELECT id FROM accounts WHERE student_id=?)').bind(body.id).run();await db.prepare('DELETE FROM push_subscriptions WHERE student_id=?').bind(body.id).run();}
+   if(body.action==='disable'){await db.prepare('DELETE FROM demo_sessions WHERE account_id IN (SELECT id FROM accounts WHERE student_id=?)').bind(body.id).run();await db.prepare('DELETE FROM push_subscriptions WHERE student_id=?').bind(body.id).run();await db.prepare('DELETE FROM guardian_devices WHERE student_id=?').bind(body.id).run();}
    return json({ok:true})
   }
   if(url.pathname==='/api/admin/account'){
