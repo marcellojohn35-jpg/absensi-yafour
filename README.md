@@ -38,3 +38,10 @@ Live browser/phone tests, hosting migration and performance, verification and ap
 
 ## Vercel demo migration
 V0.9 uses a separate PostgreSQL database with only generated 458 fictional student records. The prior private D1 Site and its data are untouched. Run postgres/schema.sql once on the new empty database. Set DATABASE_URL securely, as well as YAF_SETUP_TOKEN_HASH (the SHA-256 hash of a random, single-use 32-byte token). Open /setup.html#TOKEN privately to choose a temporary administrator password. Only one demo admin may exist. After activation, sign in and change the temporary password. Never commit secrets or actual student records. Push notifications need separate VAPID setup and device tests.
+
+## V0.10 — pilot fiktif
+- Terapkan migrasi tambahan `postgres/006_v010.sql` tepat satu kali setelah schema V0.9; migrasi tidak menghapus data.
+- Admin: Ganti password → Buat kode pemulihan (sekali pakai, 30 hari, simpan secara pribadi). Kode lama batal saat membuat kode baru atau mengganti password. Jika lupa password sebelum membuat kode, hubungi pengelola deployment.
+- Admin: Data siswa → impor CSV `kode,nama,kelas` (maksimal 250 baris per batch, kode unik case-insensitive, kelas X/XI/XII-N). Baris yang memiliki kode yang sama dengan database dilewati; siswa lama tanpa kode tidak otomatis dicocokkan. Gunakan hanya data fiktif.
+- Tes: `npm test`; `node scripts/test-postgres.mjs` menerima URL database QA kosong dari stdin, bukan database produksi. Tes menulis akun/siswa fiktif ke QA; jangan menyimpan atau mencetak URL.
+- Belum untuk data sungguhan: uji fisik scanner, push perangkat, prosedur persetujuan sekolah, retensi data, dan backup/restore masih diperlukan.
