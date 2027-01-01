@@ -14,13 +14,18 @@ const getAccount=(db,id)=>db.prepare('SELECT * FROM accounts WHERE id=?').bind(i
 const validPassword=p=>typeof p==='string'&&p.length>=12&&p.length<=72;
 async function passwordHash(p,salt){const key=await crypto.subtle.importKey('raw',encoder.encode(p),'PBKDF2',false,['deriveBits']);return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:encoder.encode(salt),iterations:600000},key,256))}
 function equal(a,b){let d=a.length^b.length;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^(b.charCodeAt(i)||0);return d===0}
-async function session(req,db,owner){const t=extractToken(req);if(!t)return null;return db.prepare("SELECT a.* FROM demo_sessions s JOIN accounts a ON a.id=s.account_id LEFT JOIN students st ON st.id=a.student_id WHERE s.token_hash=? AND s.owner_id=? AND s.expires_at>? AND a.status='active' AND (a.student_id IS NULL OR st.active=1)").bind(await digest(t),owner,Date.now()).first()}
+async function session(req,db,owner){const t=extractToken(req);if(!t)return null;return db.prepare("SELECT a.* FROM demo_sessions s JOIN accounts a ON a.id=s.account_id LEFT JOIN students st ON st.id=a.student_id WHERE s.token_hash=? AND s.owner_id=? AND s.expires_at>? AND s.credential_version=a.credential_version AND a.status='active' AND (a.student_id IS NULL OR st.active=1)").bind(await digest(t),owner,Date.now()).first()}
 const requestRateKey=req=>req.headers.get('x-yafour-rate-key')||'unknown';
 async function login(req,env,owner,body){
  const db=env.DB,ms=Date.now(),windowStart=Math.floor(ms/60000)*60000;
  const throttle=env.YAF_VERCEL?(requestRateKey(req)):owner;
  await db.prepare('INSERT INTO demo_login_attempts(owner_id,window_start,attempts) VALUES (?,?,1) ON CONFLICT(owner_id) DO UPDATE SET attempts=CASE WHEN window_start=excluded.window_start THEN attempts+1 ELSE 1 END,window_start=excluded.window_start').bind(throttle,windowStart).run();
- if((await db.prepare('SELECT attempts FROM demo_login_attempts WHERE owner_id=?').bind(throttle).first()).attempts>10)return err('Terlalu banyak percobaan. Tunggu satu menit.',429);
+ if((await db.prepare('SELECT attempts FROM demo_login_attempts WHERE owner_id=?').bind(throttle).first()).attempts>(env.YAF_VERCEL?120:10))return err('Terlalu banyak percobaan. Tunggu satu menit.',429);
+ if(env.YAF_VERCEL&&typeof body.id==='string'&&body.id.length<=40){
+  const bucket=throttle+':'+await digest(String(body.role)+':'+body.id);
+  await db.prepare('INSERT INTO demo_login_attempts(owner_id,window_start,attempts) VALUES (?,?,1) ON CONFLICT(owner_id) DO UPDATE SET attempts=CASE WHEN window_start=excluded.window_start THEN attempts+1 ELSE 1 END,window_start=excluded.window_start').bind(bucket,windowStart).run();
+  if((await db.prepare('SELECT attempts FROM demo_login_attempts WHERE owner_id=?').bind(bucket).first()).attempts>10)return err('Terlalu banyak percobaan akun. Tunggu satu menit.',429);
+ }
  if(!['student','guru','parent','admin'].includes(body.role)||typeof body.id!=='string'||typeof body.password!=='string'||body.password.length>72)return err('ID atau password salah.',401);
  let a=await getAccount(db,body.id);
  // Bootstrap is only possible from the private deployment, with a configured unique secret.
@@ -36,7 +41,7 @@ async function login(req,env,owner,body){
  const token=random(32),old=extractToken(req);
  if(old)await db.prepare('DELETE FROM demo_sessions WHERE owner_id=? AND token_hash=?').bind(owner,await digest(old)).run();
  await db.prepare('DELETE FROM demo_sessions WHERE expires_at<=?').bind(ms).run();
- await db.prepare('INSERT INTO demo_sessions(token_hash,owner_id,account_id,expires_at) VALUES (?,?,?,?)').bind(await digest(token),owner,a.id,ms+8*3600000).run();
+ await db.prepare('INSERT INTO demo_sessions(token_hash,owner_id,account_id,expires_at,credential_version) VALUES (?,?,?,?,?)').bind(await digest(token),owner,a.id,ms+8*3600000,a.credential_version).run();
  return Response.json({account:authInfo(a)},{headers:{'Cache-Control':'no-store','Set-Cookie':sessionCookie(token,28800)}})
 }
 async function roleState(db,a){
@@ -45,11 +50,11 @@ async function roleState(db,a){
  const child=Number.isInteger(a.student_id);
  const recent=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-30*86400000));
  const records=await all(child?db.prepare('SELECT student_id AS id, day AS date,time,status FROM effective_attendance WHERE student_id=? AND day>=? ORDER BY day,time').bind(a.student_id,recent):db.prepare('SELECT student_id AS id, day AS date,time,status FROM effective_attendance WHERE day=? ORDER BY time').bind(day));
- const students=await all(child?db.prepare('SELECT id,name,kelas,active FROM students WHERE id=?').bind(a.student_id):db.prepare('SELECT id,name,kelas,active FROM students WHERE active=1 ORDER BY id'));
+ const students=await all(child?db.prepare('SELECT id,name,kelas,active FROM students WHERE id=?').bind(a.student_id):db.prepare(a.role==='admin'?'SELECT id,name,kelas,active,student_code AS studentCode FROM students WHERE active=1 ORDER BY id':'SELECT id,name,kelas,active FROM students WHERE active=1 ORDER BY id'));
  const notices=a.role==='parent'?records.map(r=>({id:r.id,date:r.date,time:r.time,message:students[0].name+' · '+r.status+(r.time?' · '+r.time+' WIB':'')+' (demo).'})):[];
  const approvals=a.role==='admin'?await all(db.prepare("SELECT a.id,a.role,a.student_id AS studentId,a.status,s.name AS studentName FROM accounts a LEFT JOIN students s ON s.id=a.student_id WHERE a.role!='admin' ORDER BY a.id")):[];
  const schedule=a.role==='admin'?await all(db.prepare('SELECT weekday,enabled,cutoff FROM schedule ORDER BY weekday')):[];
- const inactive=a.role==='admin'?await all(db.prepare('SELECT id,name,kelas,active FROM students WHERE active=0 ORDER BY id')):[];
+ const inactive=a.role==='admin'?await all(db.prepare('SELECT id,name,kelas,active,student_code AS studentCode FROM students WHERE active=0 ORDER BY id')):[];
  const holiday=await db.prepare('SELECT closed,reason FROM school_holidays WHERE day=?').bind(day).first();
  return {records,students,approvals,notices,day,account:authInfo(a),schedule,inactive,holiday:holiday?.closed?holiday.reason:null}
 }
@@ -96,23 +101,54 @@ export async function api(request,env,ctx){
  }
  if(request.method!=='POST')return err('Endpoint tidak ditemukan.',404);
  if(request.headers.get('origin')!==url.origin||!request.headers.get('content-type')?.startsWith('application/json'))return err('Permintaan tidak diizinkan.',403);
- const contents=await request.text();if(contents.length>4096)return err('Permintaan terlalu besar.',413);
+ const contents=await request.text();if(contents.length>(url.pathname==='/api/admin/import'?131072:4096))return err('Permintaan terlalu besar.',413);
  let body;try{body=JSON.parse(contents)}catch{return err('Data tidak valid.')};if(!body||typeof body!=='object'||Array.isArray(body))return err('Data tidak valid.');
  if(url.pathname==='/api/login')return login(request,env,owner,body);
+ if(url.pathname==='/api/admin-recovery'){
+  if(typeof body.code!=='string'||!/^[a-f0-9]{64}$/.test(body.code)||!validPassword(body.password))return err('Kode atau password tidak valid.');
+  const recovery=await digest(body.code);
+  const target=await db.prepare("SELECT id FROM accounts WHERE id='admin-demo' AND role='admin' AND status='active' AND recovery_hash=? AND recovery_expires_at>?").bind(recovery,Date.now()).first();
+  if(!target)return err('Kode pemulihan tidak valid, sudah dipakai, atau kedaluwarsa.',403);
+  const salt=random(),hash=await passwordHash(body.password,salt);
+  const result=await db.prepare("UPDATE accounts SET salt=?,password_hash=?,must_change=0,credential_version=credential_version+1,recovery_hash=NULL,recovery_expires_at=NULL WHERE id='admin-demo' AND role='admin' AND status='active' AND recovery_hash=? AND recovery_expires_at>?").bind(salt,hash,recovery,Date.now()).run();
+  if(!result.meta.changes)return err('Kode pemulihan sudah tidak berlaku.',403);
+  await db.prepare("DELETE FROM demo_sessions WHERE account_id='admin-demo'").run();
+  return Response.json({ok:true},{headers:{'Cache-Control':'no-store','Set-Cookie':sessionCookie('',0)}})
+ }
  if(url.pathname==='/api/logout'){const t=extractToken(request);if(t)await db.prepare('DELETE FROM demo_sessions WHERE owner_id=? AND token_hash=?').bind(owner,await digest(t)).run();return Response.json({ok:true},{headers:{'Set-Cookie':sessionCookie('',0),'Cache-Control':'no-store'}})}
  if(!a)return err('Masuk dahulu.',401);
  if(url.pathname==='/api/password'){
   if(!validPassword(body.password)||typeof body.current!=='string'||body.current.length>72||body.password===body.current)return err('Password baru minimal 12 karakter dan harus berbeda.');
   if(!equal(await passwordHash(body.current,a.salt),a.password_hash))return err('Password lama salah.',403);
   const salt=random(),hash=await passwordHash(body.password,salt),t=extractToken(request);
-  const updated=await db.prepare('UPDATE accounts SET salt=?,password_hash=?,must_change=0 WHERE id=? AND password_hash=?').bind(salt,hash,a.id,a.password_hash).run();
+  const updated=await db.prepare('UPDATE accounts SET salt=?,password_hash=?,must_change=0,credential_version=credential_version+1,recovery_hash=NULL,recovery_expires_at=NULL WHERE id=? AND password_hash=? AND credential_version=?').bind(salt,hash,a.id,a.password_hash,a.credential_version).run();
   if(!updated.meta.changes)return err('Password sudah berubah.',409);
+  await db.prepare('UPDATE demo_sessions SET credential_version=? WHERE account_id=? AND token_hash=? AND credential_version=?').bind(a.credential_version+1,a.id,await digest(t),a.credential_version).run();
   await db.prepare('DELETE FROM demo_sessions WHERE account_id=? AND token_hash!=?').bind(a.id,await digest(t)).run();
   return json({ok:true})
  }
  if(a.must_change)return err('Ganti password terlebih dahulu.',403);
  if(url.pathname.startsWith('/api/admin/')){
   if(a.role!=='admin')return err('Akses admin diperlukan.',403);
+  if(url.pathname==='/api/admin/recovery-code'){
+   if(typeof body.current!=='string'||body.current.length>72||!equal(await passwordHash(body.current,a.salt),a.password_hash))return err('Password saat ini salah.',403);
+   const code=random(32),expiresAt=Date.now()+30*86400000;
+   const r=await db.prepare('UPDATE accounts SET recovery_hash=?,recovery_expires_at=? WHERE id=? AND credential_version=? AND password_hash=?').bind(await digest(code),expiresAt,a.id,a.credential_version,a.password_hash).run();
+   if(!r.meta.changes)return err('Autentikasi berubah. Masuk ulang.',409);
+   return json({code,expiresAt},201)
+  }
+  if(url.pathname==='/api/admin/import'){
+   if(!Array.isArray(body.rows)||body.rows.length<1||body.rows.length>250)return err('Unggah 1–250 baris per impor.');
+   const seen=new Set(),rows=[];
+   for(let i=0;i<body.rows.length;i++){
+    const row=body.rows[i],code=typeof row?.code==='string'?row.code.trim().toLowerCase():'';
+    if(!validId(code)||!cleanName(row?.name)||!cleanClass(row?.kelas)||seen.has(code))return err('Baris '+(i+2)+' tidak valid atau kode siswa duplikat.');
+    seen.add(code);rows.push([code,row.name.trim(),row.kelas]);
+   }
+   const values=rows.map(()=>'(?,?,?)').join(',');
+   const r=await db.prepare('INSERT INTO students(student_code,name,kelas) VALUES '+values+' ON CONFLICT(student_code) DO NOTHING').bind(...rows.flat()).run();
+   return json({added:r.meta.changes,skipped:rows.length-r.meta.changes},201)
+  }
   if(url.pathname==='/api/admin/correction'){
    if(!Number.isInteger(body.id)||!validDay(body.date)||body.date>clock().day||!['Hadir','Terlambat','Izin','Sakit','Alpa'].includes(body.status)||!validReason(body.reason))return err('Data koreksi tidak valid.');
    const present=['Hadir','Terlambat'].includes(body.status);
@@ -153,14 +189,14 @@ export async function api(request,env,ctx){
   }
   if(url.pathname==='/api/admin/review'){
    if(!validId(body.id)||!['active','revoked'].includes(body.status))return err('Keputusan tidak valid.');
-   const r=await db.prepare("UPDATE accounts SET status=? WHERE id=? AND role!='admin'").bind(body.status,body.id).run();if(!r.meta.changes)return err('Akun tidak ditemukan.',404);
+   const r=await db.prepare("UPDATE accounts SET status=?,credential_version=credential_version+1 WHERE id=? AND role!='admin'").bind(body.status,body.id).run();if(!r.meta.changes)return err('Akun tidak ditemukan.',404);
    if(body.status==='revoked'){await db.prepare('DELETE FROM demo_sessions WHERE account_id=?').bind(body.id).run();await db.prepare('DELETE FROM push_subscriptions WHERE account_id=?').bind(body.id).run()}
    return json({ok:true})
   }
   if(url.pathname==='/api/admin/reset'){
    const target=validId(body.id)&&await getAccount(db,body.id);if(!target||target.role==='admin')return err('Akun tidak ditemukan.',404);
    const password=random(12),salt=random(),hash=await passwordHash(password,salt);
-   await db.prepare('UPDATE accounts SET salt=?,password_hash=?,must_change=1 WHERE id=?').bind(salt,hash,target.id).run();
+   await db.prepare('UPDATE accounts SET salt=?,password_hash=?,must_change=1,credential_version=credential_version+1 WHERE id=?').bind(salt,hash,target.id).run();
    await db.prepare('DELETE FROM demo_sessions WHERE account_id=?').bind(target.id).run();await db.prepare('DELETE FROM push_subscriptions WHERE account_id=?').bind(target.id).run();
    return json({temporaryPassword:password})
   }
