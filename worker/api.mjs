@@ -204,6 +204,15 @@ export async function api(request,env,ctx){
    if(body.action==='disable'){await db.prepare('DELETE FROM demo_sessions WHERE account_id IN (SELECT id FROM accounts WHERE student_id=?)').bind(body.id).run();await db.prepare('DELETE FROM push_subscriptions WHERE student_id=?').bind(body.id).run();await db.prepare('DELETE FROM guardian_devices WHERE student_id=?').bind(body.id).run();}
    return json({ok:true})
   }
+  if(url.pathname==='/api/admin/new-student'){
+   if(!env.YAF_VERCEL)return err('Fitur membutuhkan PostgreSQL.',503);
+   const id=body.id,password=body.password;if(!validId(id)||!cleanName(body.name)||!cleanClass(body.kelas))return err('Nama, kelas, atau ID tidak valid.');
+   if(password!=='12345678'&&!validPassword(password))return err('Password awal harus 12345678 atau minimal 12 karakter.');
+   if(await getAccount(db,id)||await db.prepare('SELECT id FROM students WHERE student_code=?').bind(id).first())return err('ID akun sudah digunakan.',409);
+   const salt=random(),hash=await passwordHash(password,salt);
+   const result=await db.prepare("WITH added AS (INSERT INTO students(student_code,name,kelas) VALUES (?,?,?) RETURNING id) INSERT INTO accounts(id,role,student_id,salt,password_hash,status,must_change,created_at) SELECT ?,'student',id,?,?,'active',1,? FROM added RETURNING id").bind(id,body.name.trim(),body.kelas,id,salt,hash,Date.now()).first();
+   return result?json({ok:true,id},201):err('Gagal membuat akun.',409)
+  }
   if(url.pathname==='/api/admin/account'){
    if(!validId(body.id)||!['guru','student','parent'].includes(body.role))return err('ID atau peran tidak valid.');
    const child=body.role==='guru'?null:body.studentId;
