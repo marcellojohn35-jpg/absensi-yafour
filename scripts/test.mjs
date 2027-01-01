@@ -141,4 +141,16 @@ await Promise.all(tasks);assert.equal(sent,1);
  const recovered=await login('admin-demo',nextPassword,'admin','audit-owner');
  assert.equal((await get('/api/state',recovered)).students.length,461);
  console.log('PASS V0.10: CSV import validation/idempotency, admin-only, recovery one-time, session revocation');
+ const guardianKeys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);env.YAF_VAPID_JWK=JSON.stringify(await crypto.subtle.exportKey('jwk',guardianKeys.privateKey));
+ await status('/api/admin/guardian-code',{studentId:2},'',401);
+ const guardianCode=(await (await status('/api/admin/guardian-code',{studentId:2},recovered,201)).json()).code;
+ const guardianEndpoint='https://fcm.googleapis.com/fcm/send/guardian-one';
+ const device=await (await status('/api/guardian/activate',{code:guardianCode,endpoint:guardianEndpoint,label:'HP Orang Tua'},'',201)).json();
+ await status('/api/guardian/activate',{code:guardianCode,endpoint:'https://fcm.googleapis.com/fcm/send/guardian-two',label:'HP Dua'},'',403);
+ const secondCode=(await (await status('/api/admin/guardian-code',{studentId:2},recovered,201)).json()).code;
+ await status('/api/guardian/activate',{code:secondCode,endpoint:'https://fcm.googleapis.com/fcm/send/guardian-two',label:'HP Dua'},'',201);
+ const devices=(await get('/api/admin/guardian-devices',recovered)).devices;assert.equal(devices.length,2);assert.ok(!('endpoint' in devices[0]));
+ const savedFetch=globalThis.fetch;globalThis.fetch=async()=>new Response(null,{status:201});try{assert.equal((await (await status('/api/guardian/test',{token:device.token},'',200)).json()).result,'accepted');await status('/api/guardian/test',{token:device.token},'',429)}finally{globalThis.fetch=savedFetch}
+ await status('/api/admin/guardian-revoke',{id:devices.find(d=>d.label==='HP Orang Tua').id},recovered,200);await status('/api/guardian/test',{token:device.token},'',403);assert.equal((await get('/api/admin/guardian-devices',recovered)).devices.length,1);
+ console.log('PASS guardian activation: one-time code, two devices, test throttle and independent revocation (push mocked)');
 }finally{sqlite.close()}
