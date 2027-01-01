@@ -35,3 +35,6 @@ Live browser/phone tests, hosting migration and performance, verification and ap
 - Admin-only school holidays (set/cancel with reason); holidays block new QR scans, never erase existing attendance. Holiday decisions are retained.
 - The report includes original scans, corrections and holiday history. This is an operational attendance audit, not yet a comprehensive security/account audit or independent tamper-proof storage.
 - Apply migration 0005 only to staging using synthetic data. Prior raw attendance is preserved. Test results below are local, not a school-approved production launch.
+
+## Vercel demo migration
+V0.9 uses a separate PostgreSQL database with only generated 458 fictional student records. The prior private D1 Site and its data are untouched. Run postgres/schema.sql once on the new empty database. Set DATABASE_URL securely, as well as YAF_SETUP_TOKEN_HASH (the SHA-256 hash of a random, single-use 32-byte token). Open /setup.html#TOKEN privately to choose a temporary administrator password. Only one demo admin may exist. After activation, sign in and change the temporary password. Never commit secrets or actual student records. Push notifications need separate VAPID setup and device tests.
