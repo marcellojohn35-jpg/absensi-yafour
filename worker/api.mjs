@@ -42,17 +42,21 @@ async function roleState(db,a){
  if(a.must_change)return {account:authInfo(a),day,records:[],students:[],approvals:[],notices:[],schedule:[]};
  const child=Number.isInteger(a.student_id);
  const recent=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-30*86400000));
- const records=await all(child?db.prepare('SELECT student_id AS id, day AS date,time,status FROM attendance WHERE student_id=? AND day>=? ORDER BY day,time').bind(a.student_id,recent):db.prepare('SELECT student_id AS id, day AS date,time,status FROM attendance WHERE day=? ORDER BY time').bind(day));
+ const records=await all(child?db.prepare('SELECT student_id AS id, day AS date,time,status FROM effective_attendance WHERE student_id=? AND day>=? ORDER BY day,time').bind(a.student_id,recent):db.prepare('SELECT student_id AS id, day AS date,time,status FROM effective_attendance WHERE day=? ORDER BY time').bind(day));
  const students=await all(child?db.prepare('SELECT id,name,kelas,active FROM students WHERE id=?').bind(a.student_id):db.prepare('SELECT id,name,kelas,active FROM students WHERE active=1 ORDER BY id'));
- const notices=a.role==='parent'?records.map(r=>({id:r.id,date:r.date,time:r.time,message:students[0].name+' tercatat tiba pukul '+r.time+' WIB (demo).'})):[];
+ const notices=a.role==='parent'?records.map(r=>({id:r.id,date:r.date,time:r.time,message:students[0].name+' · '+r.status+(r.time?' · '+r.time+' WIB':'')+' (demo).'})):[];
  const approvals=a.role==='admin'?await all(db.prepare("SELECT a.id,a.role,a.student_id AS studentId,a.status,s.name AS studentName FROM accounts a LEFT JOIN students s ON s.id=a.student_id WHERE a.role!='admin' ORDER BY a.id")):[];
  const schedule=a.role==='admin'?await all(db.prepare('SELECT weekday,enabled,cutoff FROM schedule ORDER BY weekday')):[];
  const inactive=a.role==='admin'?await all(db.prepare('SELECT id,name,kelas,active FROM students WHERE active=0 ORDER BY id')):[];
- return {records,students,approvals,notices,day,account:authInfo(a),schedule,inactive}
+ const holiday=await db.prepare('SELECT closed,reason FROM school_holidays WHERE day=?').bind(day).first();
+ return {records,students,approvals,notices,day,account:authInfo(a),schedule,inactive,holiday:holiday?.closed?holiday.reason:null}
 }
 const cleanName=v=>typeof v==='string'&&v.trim().length>=2&&v.trim().length<=80&&!/[\x00-\x1f]/.test(v);
 const cleanClass=v=>typeof v==='string'&&/^(X|XI|XII)-[1-9][0-9]?$/.test(v);
 const validId=v=>typeof v==='string'&&/^[a-z0-9_-]{3,40}$/.test(v);
+const validDay=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+const validReason=v=>typeof v==='string'&&v.trim().length>=3&&v.trim().length<=160&&!/[\x00-\x1f]/.test(v);
+const validTime=v=>typeof v==='string'&&/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(v);
 export async function api(request,env,ctx){
  const url=new URL(request.url),owner=request.headers.get('oai-authenticated-user-id'),db=env.DB;
  if(!owner)return err('Akses privat diperlukan.',401);if(!db)return err('Database belum tersedia.',503);
@@ -61,6 +65,21 @@ export async function api(request,env,ctx){
   if(!a)return err('Masuk dahulu.',401);
   if(url.pathname==='/api/state')return json(await roleState(db,a));
   if(a.must_change)return err('Ganti password terlebih dahulu.',403);
+  if(url.pathname==='/api/admin/report'){
+   if(a.role!=='admin')return err('Akses admin diperlukan.',403);
+   const date=url.searchParams.get('date')||clock().day;
+   if(!validDay(date)||date>clock().day)return err('Tanggal tidak valid.');
+   const records=await all(db.prepare('SELECT s.id,s.name,s.kelas,s.active,e.time,e.status FROM students s LEFT JOIN effective_attendance e ON e.student_id=s.id AND e.day=? WHERE s.active=1 OR e.status IS NOT NULL ORDER BY s.kelas,s.name,s.id').bind(date));
+   const changes=await all(db.prepare('SELECT c.id,c.student_id AS studentId,s.name,c.time,c.status,c.reason,c.actor_id AS actor,c.created_at AS createdAt FROM attendance_corrections c JOIN students s ON s.id=c.student_id WHERE c.day=? ORDER BY c.id DESC LIMIT 200').bind(date));
+   const scans=await all(db.prepare('SELECT s.name,a.student_id AS studentId,a.time,a.status,a.scanner_id AS actor FROM attendance a JOIN students s ON s.id=a.student_id WHERE a.day=? ORDER BY a.time DESC LIMIT 500').bind(date));
+   const holiday=await db.prepare('SELECT closed,reason FROM school_holidays WHERE day=?').bind(date).first();
+   const holidayHistory=await all(db.prepare('SELECT closed,reason,actor_id AS actor,created_at AS createdAt FROM holiday_changes WHERE day=? ORDER BY id DESC LIMIT 100').bind(date));
+   return json({date,records,changes,scans,holiday,holidayHistory})
+  }
+  if(url.pathname==='/api/admin/holidays'){
+   if(a.role!=='admin')return err('Akses admin diperlukan.',403);
+   return json({holidays:await all(db.prepare('SELECT day,reason FROM school_holidays WHERE closed=1 AND day>=? ORDER BY day LIMIT 120').bind(clock().day))});
+  }
   if(url.pathname==='/api/cards'){
    if(!['admin','student'].includes(a.role))return err('Akses kartu ditolak.',403);
    const cards=await all(a.role==='student'?db.prepare('SELECT id,name,kelas,token FROM students WHERE id=? AND active=1').bind(a.student_id):db.prepare('SELECT id,name,kelas,token FROM students WHERE active=1 ORDER BY id'));
@@ -92,6 +111,19 @@ export async function api(request,env,ctx){
  if(a.must_change)return err('Ganti password terlebih dahulu.',403);
  if(url.pathname.startsWith('/api/admin/')){
   if(a.role!=='admin')return err('Akses admin diperlukan.',403);
+  if(url.pathname==='/api/admin/correction'){
+   if(!Number.isInteger(body.id)||!validDay(body.date)||body.date>clock().day||!['Hadir','Terlambat','Izin','Sakit','Alpa'].includes(body.status)||!validReason(body.reason))return err('Data koreksi tidak valid.');
+   const present=['Hadir','Terlambat'].includes(body.status);
+   if(present&&!validTime(body.time))return err('Jam kedatangan wajib diisi.');
+   if(!await db.prepare('SELECT id FROM students WHERE id=?').bind(body.id).first())return err('Siswa tidak ditemukan.',404);
+   await db.prepare('INSERT INTO attendance_corrections(student_id,day,time,status,reason,actor_id,created_at) VALUES (?,?,?,?,?,?,?)').bind(body.id,body.date,present?body.time+':00':'',body.status,body.reason.trim(),a.id,Date.now()).run();
+   return json({ok:true},201)
+  }
+  if(url.pathname==='/api/admin/holiday'){
+   if(!validDay(body.date)||typeof body.closed!=='boolean'||!validReason(body.reason))return err('Tanggal atau alasan tidak valid.');
+   await db.prepare('INSERT INTO holiday_changes(day,closed,reason,actor_id,created_at) VALUES (?,?,?,?,?)').bind(body.date,body.closed?1:0,body.reason.trim(),a.id,Date.now()).run();
+   return json({ok:true},201)
+  }
   if(url.pathname==='/api/admin/student'){
    if(!cleanName(body.name)||!cleanClass(body.kelas))return err('Nama dan kelas tidak valid.');
    if(body.id===undefined){await db.prepare('INSERT INTO students(name,kelas) VALUES (?,?)').bind(body.name.trim(),body.kelas).run()}
@@ -142,8 +174,9 @@ export async function api(request,env,ctx){
   const matched=await db.prepare('SELECT id,name,kelas FROM students WHERE token=? AND active=1').bind(token).first();if(!matched)return err('Kartu tidak aktif atau tidak ditemukan.');
   const {day,time,weekday}=clock(),schedule=await db.prepare('SELECT enabled,cutoff FROM schedule WHERE weekday=?').bind(weekday).first();
   if(!schedule?.enabled)return err('Hari ini bukan hari sekolah sesuai jadwal.',409);
+  if((await db.prepare('SELECT closed FROM school_holidays WHERE day=?').bind(day).first())?.closed)return err('Hari ini ditetapkan sebagai hari libur.',409);
   const status=time>=schedule.cutoff+':00'?'Terlambat':'Hadir';
-  const insert=await db.prepare('INSERT INTO attendance(student_id,day,time,status) SELECT id,?,?,? FROM students WHERE id=? AND token=? AND active=1 ON CONFLICT(student_id,day) DO NOTHING').bind(day,time,status,matched.id,token).run();
+  const insert=await db.prepare('INSERT INTO attendance(student_id,day,time,status,scanner_id) SELECT id,?,?,?,? FROM students WHERE id=? AND token=? AND active=1 AND NOT EXISTS(SELECT 1 FROM attendance_corrections WHERE student_id=? AND day=?) AND NOT EXISTS(SELECT 1 FROM school_holidays WHERE day=? AND closed=1) ON CONFLICT(student_id,day) DO NOTHING').bind(day,time,status,a.id,matched.id,token,matched.id,day,day).run();
   if(!insert.meta.changes)return err('Sudah tercatat atau kartu tidak aktif.',409);
   if(env.YAF_VAPID_JWK&&ctx?.waitUntil)ctx.waitUntil(notifyStudent(db,matched.id,JSON.parse(env.YAF_VAPID_JWK)).catch(()=>{}));
   return json({record:{id:matched.id,date:day,time,status},state:await roleState(db,a)},201)
