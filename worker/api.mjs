@@ -15,10 +15,12 @@ const validPassword=p=>typeof p==='string'&&p.length>=12&&p.length<=72;
 async function passwordHash(p,salt){const key=await crypto.subtle.importKey('raw',encoder.encode(p),'PBKDF2',false,['deriveBits']);return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:encoder.encode(salt),iterations:600000},key,256))}
 function equal(a,b){let d=a.length^b.length;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^(b.charCodeAt(i)||0);return d===0}
 async function session(req,db,owner){const t=extractToken(req);if(!t)return null;return db.prepare("SELECT a.* FROM demo_sessions s JOIN accounts a ON a.id=s.account_id LEFT JOIN students st ON st.id=a.student_id WHERE s.token_hash=? AND s.owner_id=? AND s.expires_at>? AND a.status='active' AND (a.student_id IS NULL OR st.active=1)").bind(await digest(t),owner,Date.now()).first()}
+const requestRateKey=req=>req.headers.get('x-yafour-rate-key')||'unknown';
 async function login(req,env,owner,body){
  const db=env.DB,ms=Date.now(),windowStart=Math.floor(ms/60000)*60000;
- await db.prepare('INSERT INTO demo_login_attempts(owner_id,window_start,attempts) VALUES (?,?,1) ON CONFLICT(owner_id) DO UPDATE SET attempts=CASE WHEN window_start=excluded.window_start THEN attempts+1 ELSE 1 END,window_start=excluded.window_start').bind(owner,windowStart).run();
- if((await db.prepare('SELECT attempts FROM demo_login_attempts WHERE owner_id=?').bind(owner).first()).attempts>10)return err('Terlalu banyak percobaan. Tunggu satu menit.',429);
+ const throttle=env.YAF_VERCEL?(requestRateKey(req)):owner;
+ await db.prepare('INSERT INTO demo_login_attempts(owner_id,window_start,attempts) VALUES (?,?,1) ON CONFLICT(owner_id) DO UPDATE SET attempts=CASE WHEN window_start=excluded.window_start THEN attempts+1 ELSE 1 END,window_start=excluded.window_start').bind(throttle,windowStart).run();
+ if((await db.prepare('SELECT attempts FROM demo_login_attempts WHERE owner_id=?').bind(throttle).first()).attempts>10)return err('Terlalu banyak percobaan. Tunggu satu menit.',429);
  if(!['student','guru','parent','admin'].includes(body.role)||typeof body.id!=='string'||typeof body.password!=='string'||body.password.length>72)return err('ID atau password salah.',401);
  let a=await getAccount(db,body.id);
  // Bootstrap is only possible from the private deployment, with a configured unique secret.
