@@ -5,3 +5,5 @@ for(const filename of ['index.html','style.css','manifest.webmanifest','sw.js','
 writeFileSync('public/app.js',qrBundle()+readFileSync('web/pdf.mjs','utf8').replace('export function makeCardPdf','function makeCardPdf')+'\n'+readFileSync('web/qr-client.js','utf8')+'\n'+readFileSync('web/app.js','utf8'));
 
 writeFileSync('public/yadika-logo.png',Buffer.from(readFileSync('web/yadika-logo.b64','utf8'),'base64'));
+
+copyFileSync('node_modules/exceljs/dist/exceljs.min.js','public/exceljs.min.js');
