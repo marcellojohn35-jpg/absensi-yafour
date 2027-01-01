@@ -40,8 +40,7 @@ try{
  const roleCookies={};
  for(const [role,id,studentId] of [['student','0000000002',2],['parent','parent-test',2],['guru','teacher-test',null]]){
   const created=await (await status('/api/admin/account',{id,role,studentId},admin,201)).json();
-  await status('/api/login',{id,password:created.temporaryPassword,role},'',403,'pending-'+role);
-  await status('/api/admin/review',{id,status:'active'},admin,200);
+  if(role==='student')await status('/api/admin/account',{id:'duplicate-student',role,studentId},admin,409);
   for(const wrongRole of ['student','guru','parent','admin'].filter(r=>r!==role)){
    const r=await status('/api/login',{id,password:created.temporaryPassword,role:wrongRole},'',401,'wrong-portal-'+role+'-'+wrongRole);
    assert.equal(r.headers.get('set-cookie'),null);
