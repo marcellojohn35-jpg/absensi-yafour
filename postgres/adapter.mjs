@@ -4,7 +4,7 @@ export function translate(sql){
  return sql.replace(/\?/g,()=>'$'+(++i))
  .replaceAll('lower(hex(randomblob(24)))',"encode(gen_random_bytes(24),'hex')")
  .replace('WHEN window_start=excluded.window_start THEN attempts+1','WHEN demo_login_attempts.window_start=excluded.window_start THEN demo_login_attempts.attempts+1')
- .replace(/\bAS (studentId|studentName|createdAt)\b/g,'AS "$1"');
+ .replace(/\bAS (studentId|studentName|createdAt|studentCode)\b/g,'AS "$1"');
 }
 export function database(url){
  const sql=neon(url,{fullResults:true});
