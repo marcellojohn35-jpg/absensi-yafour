@@ -73,6 +73,12 @@ export async function api(request,env,ctx){
   if(!a)return err('Masuk dahulu.',401);
   if(url.pathname==='/api/state')return json(await roleState(db,a));
   if(a.must_change)return err('Ganti password terlebih dahulu.',403);
+  if(url.pathname==='/api/admin/student-history'){
+   if(a.role!=='admin')return err('Akses admin diperlukan.',403);
+   const id=Number(url.searchParams.get('id'));if(!Number.isInteger(id)||id<1)return err('Siswa tidak valid.');
+   const since=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-30*86400000));
+   return json({records:await all(db.prepare('SELECT day AS date,time,status FROM effective_attendance WHERE student_id=? AND day>=? ORDER BY day DESC').bind(id,since))})
+  }
   if(url.pathname==='/api/admin/report'){
    if(a.role!=='admin')return err('Akses admin diperlukan.',403);
    const date=url.searchParams.get('date')||clock().day;
