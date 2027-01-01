@@ -21,7 +21,8 @@ async function sendTo(db,row,jwk){
 }
 export async function notifyStudent(db,studentId,jwk){
  const {results}=await db.prepare("SELECT p.endpoint FROM push_subscriptions p JOIN accounts a ON a.id=p.account_id JOIN students s ON s.id=p.student_id WHERE p.student_id=? AND a.status='active' AND a.role='parent' AND a.student_id=p.student_id AND s.active=1 LIMIT 20").bind(studentId).all();
- await Promise.allSettled(results.map(row=>sendTo(db,row,jwk)))
+ const devices=(await db.prepare("SELECT g.id,g.endpoint FROM guardian_devices g JOIN students s ON s.id=g.student_id WHERE g.student_id=? AND s.active=1 LIMIT 20").bind(studentId).all()).results;
+ await Promise.allSettled([...results.map(row=>sendTo(db,row,jwk)),...devices.map(async row=>{const result=await pushRequest(row.endpoint,jwk);if(result==='expired'||result==='invalid')await db.prepare('DELETE FROM guardian_devices WHERE id=?').bind(row.id).run();else await db.prepare('UPDATE guardian_devices SET last_status=? WHERE id=?').bind(result,row.id).run()})])
 }
 export async function testPush(db,owner,account,endpoint,jwk){
  const row=await db.prepare('SELECT endpoint FROM push_subscriptions WHERE owner_id=? AND account_id=? AND endpoint=?').bind(owner,account,endpoint).first();
