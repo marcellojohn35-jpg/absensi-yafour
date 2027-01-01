@@ -182,8 +182,9 @@ export async function api(request,env,ctx){
    const child=body.role==='guru'?null:body.studentId;
    if(body.role!=='guru'&&(!Number.isInteger(child)||!await db.prepare('SELECT id FROM students WHERE id=? AND active=1').bind(child).first()))return err('Pilih siswa aktif.');
    if(await getAccount(db,body.id))return err('ID akun sudah ada.',409);
+   if(body.role==='student'&&await db.prepare("SELECT id FROM accounts WHERE role='student' AND student_id=?").bind(child).first())return err('Siswa ini sudah memiliki akun.',409);
    const password=random(12),salt=random(),hash=await passwordHash(password,salt);
-   const result=await db.prepare("INSERT INTO accounts(id,role,student_id,salt,password_hash,status,must_change,created_at) VALUES (?,?,?,?,?,'pending',1,?) ON CONFLICT(id) DO NOTHING").bind(body.id,body.role,child,salt,hash,Date.now()).run();
+   const result=await db.prepare("INSERT INTO accounts(id,role,student_id,salt,password_hash,status,must_change,created_at) VALUES (?,?,?,?,?,'active',1,?) ON CONFLICT(id) DO NOTHING").bind(body.id,body.role,child,salt,hash,Date.now()).run();
    if(!result.meta.changes)return err('ID akun sudah ada.',409);
    return json({temporaryPassword:password},201)
   }
