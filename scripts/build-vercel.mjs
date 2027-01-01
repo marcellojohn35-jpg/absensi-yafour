@@ -7,3 +7,5 @@ writeFileSync('public/app.js',qrBundle()+readFileSync('web/pdf.mjs','utf8').repl
 writeFileSync('public/yadika-logo.png',Buffer.from(readFileSync('web/yadika-logo.b64','utf8'),'base64'));
 
 copyFileSync('node_modules/exceljs/dist/exceljs.min.js','public/exceljs.min.js');
+
+for(const name of ['mascot-login','mascot-welcome'])writeFileSync('public/'+name+'.png',Buffer.from(readFileSync('web/'+name+'.b64','utf8'),'base64'));
